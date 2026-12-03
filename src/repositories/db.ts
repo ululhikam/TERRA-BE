@@ -9,6 +9,7 @@ import {
   hashQrToken
 } from '../utils/crypto.js'
 import { parseTicketQrPayload } from '../utils/qrcode.js'
+import { filterEventsByDeepSearch } from '../utils/deepSearch.js'
 import { AppError } from '../utils/response.js'
 
 export const ALL_EVENT_PERMISSIONS = [
@@ -3499,40 +3500,35 @@ export async function listMarketplaceEvents({
       .map((evt) => ({
         ...evt,
         organization: store.organizations.find((o) => o.id === evt.organization_id),
-        ticket_types: store.ticketTypes.filter((t) => t.event_id === evt.id)
+        ticket_types: store.ticketTypes.filter((t) => t.event_id === evt.id),
+        schedules: store.schedules.filter((s) => s.event_id === evt.id && s.visibility === 'public')
       }))
 
-    if (q) {
-      const term = String(q).toLowerCase()
-      list = list.filter(
-        (e) =>
-          e.title.toLowerCase().includes(term) ||
-          (e.location_name || '').toLowerCase().includes(term) ||
-          (e.description || '').toLowerCase().includes(term)
-      )
-    }
     if (category) list = list.filter((e) => e.category === category)
     if (format) list = list.filter((e) => e.location_type === format)
-    if (location) {
-      const loc = String(location).toLowerCase()
-      list = list.filter(
-        (e) =>
-          (e.location_name || '').toLowerCase().includes(loc) ||
-          (e.address || '').toLowerCase().includes(loc)
-      )
-    }
     if (organizer) {
       list = list.filter((e) => e.organization_id === organizer || e.organization?.slug === organizer)
     }
     if (date_from) list = list.filter((e) => String(e.start_at || '') >= String(date_from))
     if (date_to) list = list.filter((e) => String(e.start_at || '').slice(0, 10) <= String(date_to))
 
-    list = filterAndSortMarketplaceItems(list, { price_type, sort })
+    if (q || location) {
+      list = filterEventsByDeepSearch(list, { q, location })
+    }
+
+    list = filterAndSortMarketplaceItems(list, { price_type, sort: q && sort === 'upcoming' ? 'relevance' : sort })
     const total = list.length
     const total_pages = Math.max(1, Math.ceil(total / l))
     const items = list.slice((p - 1) * l, p * l)
     const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
     return { items, meta: { page: p, limit: l, total, total_pages, platform_fee_percent } }
+  }
+
+  const andClauses: any[] = []
+  if (organizer) {
+    andClauses.push({
+      OR: [{ organization_id: String(organizer) }, { organization: { slug: String(organizer) } }]
+    })
   }
 
   const where = {
@@ -3543,19 +3539,7 @@ export async function listMarketplaceEvents({
     organization: { deleted_at: null },
     ...(category ? { category } : {}),
     ...(format ? { location_type: format } : {}),
-    ...(location
-      ? {
-          OR: [
-            { location_name: { contains: String(location), mode: 'insensitive' } },
-            { address: { contains: String(location), mode: 'insensitive' } }
-          ]
-        }
-      : {}),
-    ...(organizer
-      ? {
-          OR: [{ organization_id: String(organizer) }, { organization: { slug: String(organizer) } }]
-        }
-      : {}),
+    ...(andClauses.length ? { AND: andClauses } : {}),
     ...(date_from || date_to
       ? {
           start_at: {
@@ -3563,27 +3547,30 @@ export async function listMarketplaceEvents({
             ...(date_to ? { lte: `${String(date_to).slice(0, 10)}T23:59:59Z` } : {})
           }
         }
-      : {}),
-    ...(q
-      ? {
-          OR: [
-            { title: { contains: String(q), mode: 'insensitive' } },
-            { location_name: { contains: String(q), mode: 'insensitive' } },
-            { description: { contains: String(q), mode: 'insensitive' } }
-          ]
-        }
       : {})
   }
 
-  if (price_type || sort === 'popular' || sort === 'most_registered') {
+  if (q || location || price_type || sort === 'popular' || sort === 'most_registered') {
     const rows = await prisma.event.findMany({
       where,
-      include: { organization: true, ticketTypes: true }
+      include: {
+        organization: true,
+        ticketTypes: true,
+        schedules: { where: { visibility: 'public' } }
+      }
     })
-    const formatted = filterAndSortMarketplaceItems(
-      rows.map((evt) => ({ ...formatPrismaEvent(evt), ticket_types: evt.ticketTypes })),
-      { price_type, sort }
-    )
+    let formatted = rows.map((evt) => ({
+      ...formatPrismaEvent(evt),
+      ticket_types: evt.ticketTypes,
+      schedules: evt.schedules
+    }))
+    if (q || location) {
+      formatted = filterEventsByDeepSearch(formatted, { q, location })
+    }
+    formatted = filterAndSortMarketplaceItems(formatted, {
+      price_type,
+      sort: q && sort === 'upcoming' ? 'relevance' : sort
+    })
     const total = formatted.length
     const total_pages = Math.max(1, Math.ceil(total / l))
     const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
@@ -3643,8 +3630,7 @@ export async function listFeaturedMarketplaceEvents() {
 
 export async function searchMarketplaceEvents(q) {
   if (!usePrisma()) {
-    const term = String(q || '').toLowerCase()
-    return store.events
+    const list = store.events
       .filter(
         (e) =>
           !e.deleted_at &&
@@ -3652,7 +3638,13 @@ export async function searchMarketplaceEvents(q) {
           e.status !== 'Cancelled' &&
           e.visibility === 'public'
       )
-      .filter((e) => e.title.toLowerCase().includes(term) || (e.location_name || '').toLowerCase().includes(term))
+      .map((evt) => ({
+        ...evt,
+        organization: store.organizations.find((o) => o.id === evt.organization_id),
+        ticket_types: store.ticketTypes.filter((t) => t.event_id === evt.id),
+        schedules: store.schedules.filter((s) => s.event_id === evt.id && s.visibility === 'public')
+      }))
+    return filterEventsByDeepSearch(list, { q })
   }
   const rows = await prisma.event.findMany({
     where: {
@@ -3660,17 +3652,20 @@ export async function searchMarketplaceEvents(q) {
       publication_status: 'Published',
       status: { not: 'Cancelled' },
       visibility: 'public',
-      ...(q
-        ? {
-            OR: [
-              { title: { contains: String(q), mode: 'insensitive' } },
-              { location_name: { contains: String(q), mode: 'insensitive' } }
-            ]
-          }
-        : {})
+      organization: { deleted_at: null }
+    },
+    include: {
+      organization: true,
+      ticketTypes: true,
+      schedules: { where: { visibility: 'public' } }
     }
   })
-  return rows.map((e) => formatPrismaEvent(e))
+  const formatted = rows.map((e) => ({
+    ...formatPrismaEvent(e),
+    ticket_types: e.ticketTypes,
+    schedules: e.schedules
+  }))
+  return filterEventsByDeepSearch(formatted, { q })
 }
 
 export async function listActiveCategories() {

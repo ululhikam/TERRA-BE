@@ -1049,3 +1049,80 @@ describe('Edge Cache Headers for Public Marketplace', () => {
     assert.match(String(catRes.headers.get('cache-control') || ''), /s-maxage=120/)
   })
 })
+
+describe('Marketplace Deep Search (City Aliases & Artists/Speakers)', () => {
+  it('finds events by Indonesian city aliases even without city keyword in venue, and by artist/speaker name', async () => {
+    const adminToken = 'demo-token-admin'
+    const baseOrgId = store.organizations[0]?.id
+    assert.ok(baseOrgId)
+
+    const createRes = await request('/admin/events', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        organization_id: baseOrgId,
+        title: 'Malam Budaya Nusantara 2026',
+        description: 'Pentas musik dan kolaborasi seni mahasiswa.',
+        location_type: 'offline',
+        location_name: 'Auditorium Kampus UST',
+        address: 'Jl. Batikan, Umbulharjo',
+        start_at: '2026-12-28T18:00:00+07:00',
+        end_at: '2026-12-28T22:00:00+07:00',
+        capacity: 500,
+        publication_status: 'Published'
+      }
+    })
+    assert.equal(createRes.status, 201)
+    const createdId = createRes.data.data.id
+
+    // Add guest star artist inside speakers JSON
+    const patchRes = await request(`/admin/events/${createdId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        speakers: [
+          {
+            id: 'sp-artist-1',
+            name: 'Nadin Amizah',
+            type: 'Guest Star',
+            role_title: 'Soloist',
+            topic: 'Special Acoustic Set'
+          }
+        ]
+      }
+    })
+    assert.equal(patchRes.status, 200)
+
+    // 1. Search "jogja" & "event di jogja" & location="jogja" matches Umbulharjo/UST without literal "jogja"
+    const jogjaRes = await request('/marketplace/events?q=jogja')
+    assert.equal(jogjaRes.status, 200)
+    assert.ok(jogjaRes.data.data.some((e: any) => e.id === createdId))
+
+    const naturalRes = await request(`/marketplace/events?q=${encodeURIComponent('event di jogja')}`)
+    assert.equal(naturalRes.status, 200)
+    assert.ok(naturalRes.data.data.some((e: any) => e.id === createdId))
+
+    const locRes = await request('/marketplace/events?location=jogja')
+    assert.equal(locRes.status, 200)
+    assert.ok(locRes.data.data.some((e: any) => e.id === createdId))
+
+    // 2. Search artist/guest star name in both /marketplace/events and /marketplace/search
+    const artistRes = await request(`/marketplace/events?q=${encodeURIComponent('Nadin Amizah')}`)
+    assert.equal(artistRes.status, 200)
+    assert.ok(artistRes.data.data.some((e: any) => e.id === createdId))
+
+    const quickSearchRes = await request(`/marketplace/search?q=${encodeURIComponent('Nadin')}`)
+    assert.equal(quickSearchRes.status, 200)
+    assert.ok(quickSearchRes.data.data.some((e: any) => e.id === createdId))
+
+    // 3. Combined q + location does not drop either filter
+    const comboRes = await request('/marketplace/events?q=Nadin&location=jogja')
+    assert.equal(comboRes.status, 200)
+    assert.ok(comboRes.data.data.some((e: any) => e.id === createdId))
+
+    // 4. Searching "gratis" returns free-ticket events
+    const gratisRes = await request('/marketplace/events?q=gratis')
+    assert.equal(gratisRes.status, 200)
+    assert.ok(gratisRes.data.data.length >= 1)
+  })
+})
