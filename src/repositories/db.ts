@@ -1913,9 +1913,9 @@ export async function findOrderById(id) {
   return ord
 }
 
-export async function createOrder({ event_id, ticket_type_id, quantity, attendee, customer_id }) {
+export async function createOrder({ event_id, ticket_type_id, quantity, attendee, attendees = null, customer_id }: any) {
   await pricingDb.assertEventQuotaAvailable(event_id, 'participants', quantity)
-  if (!usePrisma()) return store.createOrder({ event_id, ticket_type_id, quantity, attendee, customer_id })
+  if (!usePrisma()) return store.createOrder({ event_id, ticket_type_id, quantity, attendee, attendees, customer_id })
 
   const [evt, tkt] = await Promise.all([
     prisma.event.findFirst({ where: { id: event_id, deleted_at: null } }),
@@ -2059,6 +2059,61 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
         }
       }
     })
+
+    const perTicketAttendees =
+      Array.isArray(attendees) && attendees.length === quantity ? attendees : null
+
+    if (perTicketAttendees) {
+      const createdParticipants: any[] = []
+      const ticketData: any[] = []
+      for (let i = 0; i < ticketDrafts.length; i++) {
+        const draft = ticketDrafts[i]
+        const entry = perTicketAttendees[i] || attendee
+        const p = await tx.participant.create({
+          data: {
+            event_id,
+            order_id: order.id,
+            user_id: resolvedCustomerId,
+            full_name: entry.full_name,
+            email: entry.email,
+            phone: entry.phone,
+            ticket_type: tkt.name,
+            ticket_code: draft.code,
+            order_number: orderNumber,
+            registration_status: registrationStatus,
+            registration_data: entry.registration_data || {},
+            checked_in: false
+          }
+        })
+        createdParticipants.push(p)
+        ticketData.push({
+          event_id,
+          event_title: evt.title,
+          event_date: evt.start_at,
+          location: evt.location_name,
+          order_id: order.id,
+          order_number: orderNumber,
+          attendee_id: p.id,
+          ticket_type_id: tkt.id,
+          ticket_type: tkt.name,
+          ticket_code: draft.code,
+          qr_payload: draft.rawToken,
+          qr_token_hash: draft.hash,
+          participant_name: entry.full_name,
+          status: initialTicketStatus
+        })
+      }
+
+      await tx.ticket.createMany({ data: ticketData })
+      const issuedTickets = await tx.ticket.findMany({ where: { order_id: order.id } })
+
+      return {
+        order,
+        participant: createdParticipants[0],
+        participants: createdParticipants,
+        tickets: issuedTickets
+      }
+    }
 
     const participant = await tx.participant.create({
       data: {

@@ -1166,7 +1166,7 @@ class BackendStore {
     }
   }
 
-  createOrder({ event_id, ticket_type_id, quantity, attendee, customer_id }) {
+  createOrder({ event_id, ticket_type_id, quantity, attendee, attendees = null, customer_id }: any) {
     const evt = this.getEvent(event_id)
     if (evt.status === 'Cancelled') {
       throw new AppError('Event telah dibatalkan dan tidak menerima pemesanan.', 409, 'EVENT_CANCELLED')
@@ -1244,6 +1244,59 @@ class BackendStore {
       created_at: new Date().toISOString()
     }
     this.orders.unshift(order)
+
+    const perTicketAttendees =
+      Array.isArray(attendees) && attendees.length === quantity ? attendees : null
+
+    if (perTicketAttendees) {
+      const createdParticipants: any[] = []
+      const issuedTickets: any[] = []
+      const baseTs = Date.now()
+      for (let i = 0; i < quantity; i++) {
+        const entry = perTicketAttendees[i] || attendee
+        const code = generateTicketCode()
+        const rawToken = `TERRA:${code}:${event_id}:${generateQrToken().slice(0, 16)}`
+        const participant = {
+          id: `pt-${baseTs}-${i}`,
+          event_id,
+          order_id: order.id,
+          user_id: customer_id,
+          full_name: entry.full_name,
+          email: entry.email,
+          phone: entry.phone,
+          ticket_type: tkt.name,
+          ticket_code: code,
+          order_number: order.order_number,
+          registration_status: registrationStatus,
+          registration_data: entry.registration_data || {},
+          checked_in: false
+        }
+        const ticket = {
+          id: `tc-${baseTs}-${i}`,
+          event_id,
+          event_title: evt.title,
+          event_date: evt.start_at,
+          location: evt.location_name,
+          order_id: order.id,
+          order_number: order.order_number,
+          attendee_id: participant.id,
+          ticket_type_id: tkt.id,
+          ticket_type: tkt.name,
+          ticket_code: code,
+          qr_payload: rawToken,
+          qr_token_hash: hashQrToken(rawToken),
+          participant_name: entry.full_name,
+          status: initialTicketStatus,
+          issued_at: new Date().toISOString(),
+          used_at: null
+        }
+        this.participants.unshift(participant)
+        this.tickets.unshift(ticket)
+        createdParticipants.push(participant)
+        issuedTickets.push(ticket)
+      }
+      return { order, participant: createdParticipants[0], participants: createdParticipants, tickets: issuedTickets }
+    }
 
     const participant = {
       id: 'pt-' + Date.now(),

@@ -60,7 +60,7 @@ export async function assertOrderAccessById(orderId, user) {
   return order
 }
 
-export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quantity, attendee, user }) {
+export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quantity, attendee, attendees = null, user }: any) {
   if (!(await db.isModuleEnabled(event_id, 'ticketing'))) {
     throw new AppError('Modul ticketing sedang tidak aktif pada event ini.', 403, 'MODULE_DISABLED')
   }
@@ -70,6 +70,7 @@ export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quan
     ticket_type_id,
     quantity,
     attendee,
+    attendees,
     customer_id: user.id
   })
 

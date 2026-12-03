@@ -379,4 +379,56 @@ describe('SYSTEM_AUDIT Security & Authorization Regression Suite', () => {
     assert.equal(orgMember?.role, 'Staff')
     assert.ok(pendingInvite.inviteToken)
   })
+
+  it('creates separate Participant and Ticket attendee bindings when per-ticket attendees are submitted', async () => {
+    const mismatchRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-1',
+        quantity: 2,
+        attendees: [
+          { full_name: 'Only One', email: 'one@terra.id', phone: '081234567890' }
+        ]
+      }
+    })
+    assert.equal(mismatchRes.status, 422)
+
+    const createRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-1',
+        quantity: 2,
+        attendees: [
+          {
+            full_name: 'Peserta Pertama',
+            email: 'peserta1@terra.id',
+            phone: '081111111111',
+            registration_data: { institution: 'Teknik' }
+          },
+          {
+            full_name: 'Peserta Kedua',
+            email: 'peserta2@terra.id',
+            phone: '082222222222',
+            registration_data: { institution: 'Ekonomi' }
+          }
+        ]
+      }
+    })
+    assert.equal(createRes.status, 201)
+    assert.equal(createRes.data.data.tickets.length, 2)
+    assert.equal(createRes.data.data.participants.length, 2)
+
+    const tickets = createRes.data.data.tickets
+    const participants = createRes.data.data.participants
+    assert.equal(tickets[0].participant_name, 'Peserta Pertama')
+    assert.equal(tickets[1].participant_name, 'Peserta Kedua')
+    assert.equal(tickets[0].attendee_id, participants[0].id)
+    assert.equal(tickets[1].attendee_id, participants[1].id)
+    assert.notEqual(participants[0].id, participants[1].id)
+    assert.equal(participants[1].registration_data.institution, 'Ekonomi')
+  })
 })

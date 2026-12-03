@@ -203,25 +203,35 @@ export const ticketTypeSchema = z.object({
   status: z.enum(['Draft', 'Scheduled', 'On Sale', 'Sold Out', 'Sales Ended', 'Disabled']).default('On Sale')
 })
 
+const attendeeItemSchema = z.object({
+  full_name: z.string().min(2),
+  email: z.string().email(),
+  phone: z.string().min(6),
+  registration_data: z.record(z.any()).optional()
+})
+
 export const orderCreateSchema = z
   .object({
     event_id: z.string().min(1),
     ticket_type_id: z.string().min(1),
     quantity: z.coerce.number().int().min(1).max(20),
     registration_data: z.record(z.any()).optional(),
-    attendee: z
-      .object({
-        full_name: z.string().min(2),
-        email: z.string().email(),
-        phone: z.string().min(6),
-        registration_data: z.record(z.any()).optional()
-      })
-      .optional(),
+    attendee: attendeeItemSchema.optional(),
+    attendees: z.array(attendeeItemSchema).optional(),
     full_name: z.string().min(2).optional(),
     email: z.string().email().optional(),
     phone: z.string().min(6).optional()
   })
   .superRefine((val, ctx) => {
+    if (val.attendees !== undefined) {
+      if (val.attendees.length !== val.quantity) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Data peserta wajib diisi untuk seluruh ${val.quantity} tiket.`
+        })
+      }
+      return
+    }
     const hasNested = Boolean(val.attendee?.full_name && val.attendee?.email && val.attendee?.phone)
     const hasFlat = Boolean(val.full_name && val.email && val.phone)
     if (!hasNested && !hasFlat) {
@@ -231,17 +241,23 @@ export const orderCreateSchema = z
       })
     }
   })
-  .transform((val) => ({
-    event_id: val.event_id,
-    ticket_type_id: val.ticket_type_id,
-    quantity: val.quantity,
-    registration_data: val.registration_data || val.attendee?.registration_data || {},
-    attendee: val.attendee || {
-      full_name: val.full_name,
-      email: val.email,
-      phone: val.phone
+  .transform((val) => {
+    const primaryAttendee =
+      val.attendee ||
+      val.attendees?.[0] || {
+        full_name: val.full_name,
+        email: val.email,
+        phone: val.phone
+      }
+    return {
+      event_id: val.event_id,
+      ticket_type_id: val.ticket_type_id,
+      quantity: val.quantity,
+      registration_data: val.registration_data || primaryAttendee?.registration_data || {},
+      attendee: primaryAttendee,
+      attendees: val.attendees?.length ? val.attendees : null
     }
-  }))
+  })
 
 export const checkinSchema = z.object({
   code: z.string().min(3),
