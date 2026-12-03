@@ -1449,4 +1449,36 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     })
     assert.equal(evtSubAccess.status, 200)
   })
+
+  it('allows organizers to publish unpublished events directly to marketplace without superadmin approval', async () => {
+    const createRes = await request('/events', {
+      method: 'POST',
+      token: 'demo-token-organizer',
+      body: {
+        organization_id: 'org-1',
+        title: 'Direct Publish Tech Meetup',
+        category: 'Teknologi & Startup',
+        location_type: 'offline',
+        location_name: 'Jakarta Creative Hub',
+        start_at: '2027-02-10T09:00:00.000Z',
+        end_at: '2027-02-10T17:00:00.000Z',
+        capacity: 150
+      }
+    })
+    assert.equal(createRes.status, 201)
+    const createdEvt = createRes.data.data
+    assert.equal(createdEvt.publication_status, 'Unpublished')
+
+    const pubRes = await request(`/events/${createdEvt.id}/publish`, {
+      method: 'POST',
+      token: 'demo-token-organizer'
+    })
+    assert.equal(pubRes.status, 200)
+    assert.equal(pubRes.data.data.publication_status, 'Published')
+    assert.equal(pubRes.data.data.status, 'Published')
+
+    const mktRes = await request('/marketplace/events?q=Direct+Publish+Tech+Meetup')
+    assert.equal(mktRes.status, 200)
+    assert.ok(mktRes.data.data.some((e) => e.id === createdEvt.id))
+  })
 })

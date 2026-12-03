@@ -68,26 +68,30 @@ router.post('/events/:id/duplicate', requireAuth, requireOrganizerOrAdmin, requi
   return sendSuccess(res, copy, 'Event berhasil diduplikasi.', 201)
 }))
 
-router.post('/events/:id/submit-review', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
-  const evt = await db.updateEvent(req.params.id, { publication_status: 'Pending Review' }, undefined, req.user.id)
-  return sendSuccess(res, evt, 'Event diajukan untuk moderasi Admin.')
-}))
-
-router.post('/events/:id/publish', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
-  const current = await db.getEventOrThrow(req.params.id)
-  if (!['Approved', 'Published'].includes(current.publication_status)) {
-    throw new AppError('Event belum disetujui Admin untuk dipublikasikan.', 403, 'EVENT_NOT_APPROVED')
+async function publishEventDirectly(eventId: string, userId: string) {
+  const current = await db.getEventOrThrow(eventId)
+  if (current.publication_status === 'Suspended') {
+    throw new AppError('Event sedang ditangguhkan oleh Admin dan tidak dapat dipublikasikan.', 403, 'EVENT_SUSPENDED')
   }
-  const evt = await db.updateEvent(
-    req.params.id,
+  return db.updateEvent(
+    eventId,
     {
       publication_status: 'Published',
       status: 'Published',
       published_at: current.published_at || new Date()
     },
     undefined,
-    req.user.id
+    userId
   )
+}
+
+router.post('/events/:id/submit-review', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+  const evt = await publishEventDirectly(req.params.id, req.user.id)
+  return sendSuccess(res, evt, 'Event dipublikasikan ke marketplace.')
+}))
+
+router.post('/events/:id/publish', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+  const evt = await publishEventDirectly(req.params.id, req.user.id)
   return sendSuccess(res, evt, 'Event dipublikasikan ke marketplace.')
 }))
 
