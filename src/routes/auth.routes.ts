@@ -31,7 +31,36 @@ const router = Router()
 
 const OTP_TTL_MS = 10 * 60 * 1000
 const OTP_MAX_ATTEMPTS = 5
-const TRIAL_DAYS = 14
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000
+const otpCooldownMap = new Map<string, number>()
+
+function checkAndMarkOtpCooldown(key: string) {
+  if (process.env.NODE_ENV === 'test' || env.nodeEnv === 'test') return
+  const now = Date.now()
+  const prev = otpCooldownMap.get(key) || 0
+  if (now - prev < OTP_RESEND_COOLDOWN_MS) {
+    const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - prev)) / 1000)
+    throw new AppError(
+      `Tunggu ${waitSec} detik sebelum meminta kode OTP baru.`,
+      429,
+      'OTP_COOLDOWN'
+    )
+  }
+  if (otpCooldownMap.size > 5000) otpCooldownMap.clear()
+  otpCooldownMap.set(key, now)
+}
+
+function getCookieValue(req: any, name: string): string {
+  const raw = String(req?.headers?.cookie || '')
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx === -1) continue
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim())
+    }
+  }
+  return ''
+}
 
 function sanitizeUser(user) {
   if (!user) return null
@@ -52,8 +81,26 @@ function generateOtpCode() {
   return String(crypto.randomInt(100000, 1000000))
 }
 
-function hashOtpCode(code) {
-  return crypto.createHash('sha256').update(String(code).trim()).digest('hex')
+function hashOtpCode(code: string, userId?: string) {
+  const normalized = String(code).trim()
+  if (userId) {
+    return `hmac:${crypto
+      .createHmac('sha256', env.oauthJwtSecret)
+      .update(`${userId}:${normalized}`)
+      .digest('hex')}`
+  }
+  return crypto.createHash('sha256').update(normalized).digest('hex')
+}
+
+function verifyOtpHash(code: string, storedHash?: string | null, userId?: string): boolean {
+  if (!storedHash) return false
+  const expected = String(storedHash)
+  const candidate = expected.startsWith('hmac:') && userId
+    ? hashOtpCode(code, userId)
+    : hashOtpCode(code)
+  const subBuf = Buffer.from(candidate, 'utf8')
+  const expBuf = Buffer.from(expected, 'utf8')
+  return subBuf.length === expBuf.length && crypto.timingSafeEqual(subBuf, expBuf)
 }
 
 function signOtpSessionToken(user) {
@@ -97,7 +144,8 @@ function verifyOtpSessionToken(token) {
 }
 
 router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, res) => {
-  const { email, password, portal_role } = req.validatedBody
+  const email = req.validatedBody.email.trim().toLowerCase()
+  const { password, portal_role } = req.validatedBody
 
   if (isSupabaseEnabled && supabasePublic) {
     const { data, error } = await supabasePublic.auth.signInWithPassword({ email, password })
@@ -106,10 +154,15 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
       const msg = (error.message || '').toLowerCase()
       const existingLocal =
         (await db.findUserByEmail(email, portal_role)) || (await db.findUserByEmail(email))
+      const passwordMatchedLocally = Boolean(
+        existingLocal && existingLocal.password_hash && verifyPassword(password, existingLocal.password_hash)
+      )
+
       if (
         (msg.includes('not confirmed') || msg.includes('confirm')) &&
         existingLocal &&
-        existingLocal.email_verified === false
+        existingLocal.email_verified === false &&
+        passwordMatchedLocally
       ) {
         throw new AppError(
           'Email Anda belum diverifikasi. Masukkan kode OTP dari email atau ubah alamat email.',
@@ -126,7 +179,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
       }
 
       // Allow verified Prisma accounts with valid password_hash (e.g. seeded Super Admin) to authenticate cleanly
-      if (existingLocal && existingLocal.password_hash && verifyPassword(password, existingLocal.password_hash)) {
+      if (passwordMatchedLocally && existingLocal) {
         if (existingLocal.is_suspended) {
           throw new AppError('Akun Anda sedang ditangguhkan oleh Administrator.', 403, 'ACCOUNT_SUSPENDED')
         }
@@ -150,7 +203,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
         if (portal_role === 'organizer' && existingLocal.role !== 'organizer') {
           throw new AppError('Akun ini bukan akun Organizer. Silakan masuk melalui Login Peserta.', 403, 'FORBIDDEN_PORTAL')
         }
-        const token = signOAuthToken(existingLocal)
+        const token = signOAuthToken({ ...existingLocal, provider: existingLocal.provider || 'email' })
         return sendSuccess(
           res,
           {
@@ -163,7 +216,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
         )
       }
 
-      throw new AppError(error.message || 'Email atau kata sandi salah.', 401, 'INVALID_CREDENTIALS')
+      throw new AppError('Email atau kata sandi salah.', 401, 'INVALID_CREDENTIALS')
     }
 
     if (!data?.user || !data?.session) {
@@ -186,7 +239,8 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
       )
     }
 
-    const actualRole = stored?.role || data.user.user_metadata?.role || portal_role
+    const metaRole = data.user.user_metadata?.role === 'organizer' ? 'organizer' : 'customer'
+    const actualRole = stored?.role || metaRole
     if (stored?.is_suspended) {
       throw new AppError('Akun Anda sedang ditangguhkan oleh Administrator.', 403, 'ACCOUNT_SUSPENDED')
     }
@@ -199,7 +253,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
 
     const syncedUser = await db.upsertUser({
       id: data.user.id,
-      email: data.user.email,
+      email: (data.user.email || email).trim().toLowerCase(),
       full_name: stored?.full_name || data.user.user_metadata?.full_name || email.split('@')[0],
       role: actualRole,
       provider: 'email',
@@ -218,86 +272,80 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
     )
   }
 
-  // Server-side local/fallback mode
+  // Server-side local/Prisma mode (fail closed — never mint admin/demo tokens for unknown users)
   const existing = (await db.findUserByEmail(email, portal_role)) || (await db.findUserByEmail(email))
-  if (existing) {
-    if (existing.is_suspended) {
-      throw new AppError('Akun Anda sedang ditangguhkan oleh Administrator.', 403, 'ACCOUNT_SUSPENDED')
-    }
-    if (existing.password_hash && !verifyPassword(password, existing.password_hash)) {
-      throw new AppError('Email atau kata sandi salah.', 401, 'INVALID_CREDENTIALS')
-    }
-    if (existing.email_verified === false) {
+  if (!existing) {
+    throw new AppError('Email atau kata sandi salah.', 401, 'INVALID_CREDENTIALS')
+  }
+  if (existing.is_suspended) {
+    throw new AppError('Akun Anda sedang ditangguhkan oleh Administrator.', 403, 'ACCOUNT_SUSPENDED')
+  }
+  if (!existing.password_hash) {
+    if (process.env.NODE_ENV !== 'test') {
       throw new AppError(
-        'Email Anda belum diverifikasi. Masukkan kode OTP dari email atau ubah alamat email.',
-        403,
-        'EMAIL_NOT_VERIFIED',
-        [
-          {
-            requires_otp: true,
-            email: existing.email,
-            otp_session_token: signOtpSessionToken(existing)
-          }
-        ]
+        'Akun ini terdaftar menggunakan Google OAuth atau belum memiliki kata sandi. Silakan masuk dengan Google.',
+        401,
+        'OAUTH_ACCOUNT_LOGIN'
       )
     }
-    if (portal_role === 'admin' && existing.role !== 'admin') {
-      throw new AppError('Akun ini tidak memiliki akses Platform Administrator.', 403, 'FORBIDDEN_PORTAL')
-    }
-    if (portal_role === 'organizer' && existing.role !== 'organizer') {
-      throw new AppError('Akun ini bukan akun Organizer. Silakan masuk melalui Login Peserta.', 403, 'FORBIDDEN_PORTAL')
-    }
+  } else if (!verifyPassword(password, existing.password_hash)) {
+    throw new AppError('Email atau kata sandi salah.', 401, 'INVALID_CREDENTIALS')
+  }
+  if (existing.email_verified === false) {
+    throw new AppError(
+      'Email Anda belum diverifikasi. Masukkan kode OTP dari email atau ubah alamat email.',
+      403,
+      'EMAIL_NOT_VERIFIED',
+      [
+        {
+          requires_otp: true,
+          email: existing.email,
+          otp_session_token: signOtpSessionToken(existing)
+        }
+      ]
+    )
+  }
+  if (portal_role === 'admin' && existing.role !== 'admin') {
+    throw new AppError('Akun ini tidak memiliki akses Platform Administrator.', 403, 'FORBIDDEN_PORTAL')
+  }
+  if (portal_role === 'organizer' && existing.role !== 'organizer') {
+    throw new AppError('Akun ini bukan akun Organizer. Silakan masuk melalui Login Peserta.', 403, 'FORBIDDEN_PORTAL')
   }
 
-  const defaultNames = {
-    customer: 'Nadia Putri (Peserta)',
-    organizer: 'Hikam Pratama (Organizer)',
-    admin: 'System Administrator'
-  }
-
-  const effectiveRole = existing?.role || portal_role
-  const userPayload = existing || {
-    id: `usr-${portal_role}`,
-    full_name: defaultNames[portal_role] || email.split('@')[0],
-    email,
-    role: effectiveRole,
-    email_verified: true
-  }
+  const accessToken =
+    process.env.NODE_ENV === 'test' && !existing.password_hash
+      ? `demo-token-${existing.role}`
+      : signOAuthToken({ ...existing, provider: existing.provider || 'email' })
 
   return sendSuccess(
     res,
     {
-      user: sanitizeUser(userPayload),
-      access_token: `demo-token-${effectiveRole}`,
-      mode: 'in-memory-fallback'
+      user: sanitizeUser(existing),
+      access_token: accessToken,
+      refresh_token: null,
+      mode: existing.password_hash ? 'prisma-jwt' : 'test-mode'
     },
     'Login berhasil.'
   )
 }))
 
 router.post('/auth/register', validateBody(registerSchema), asyncHandler(async (req, res) => {
-  const { full_name, email, password, role, organization_name } = req.validatedBody
+  const { full_name, password, role, organization_name } = req.validatedBody
+  const email = req.validatedBody.email.trim().toLowerCase()
 
   const existingLocal = await db.findUserByEmail(email, role)
   if (existingLocal) {
     if (existingLocal.email_verified === false) {
       throw new AppError(
-        'Email ini sudah terdaftar tetapi belum diverifikasi OTP. Lanjutkan verifikasi atau ganti email.',
+        'Email ini sudah terdaftar tetapi belum diverifikasi OTP. Silakan masuk menggunakan kata sandi Anda untuk melanjutkan verifikasi.',
         409,
-        'EMAIL_NOT_VERIFIED',
-        [
-          {
-            requires_otp: true,
-            email: existingLocal.email,
-            otp_session_token: signOtpSessionToken(existingLocal)
-          }
-        ]
+        'EMAIL_NOT_VERIFIED'
       )
     }
     throw new AppError('Email sudah terdaftar.', 409, 'EMAIL_EXISTS')
   }
 
-  let authUserId = `usr-${Date.now()}`
+  let authUserId = `usr-${crypto.randomUUID()}`
   let authMode = 'prisma-otp'
 
   if (isSupabaseEnabled && supabaseAdmin) {
@@ -310,7 +358,7 @@ router.post('/auth/register', validateBody(registerSchema), asyncHandler(async (
     if (createError || !createdData?.user) {
       const isDuplicate = (createError?.message || '').toLowerCase().includes('already')
       throw new AppError(
-        createError?.message || 'Gagal mendaftarkan akun.',
+        isDuplicate ? 'Email sudah terdaftar.' : 'Gagal mendaftarkan akun.',
         isDuplicate ? 409 : 400,
         isDuplicate ? 'EMAIL_EXISTS' : 'REGISTER_FAILED'
       )
@@ -330,7 +378,7 @@ router.post('/auth/register', validateBody(registerSchema), asyncHandler(async (
     role,
     provider: 'email',
     email_verified: false,
-    otp_code_hash: hashOtpCode(otpCode),
+    otp_code_hash: hashOtpCode(otpCode, authUserId),
     otp_expires_at: otpExpiresAt,
     otp_attempts: 0,
     ...(role === 'organizer'
@@ -395,10 +443,7 @@ router.post('/auth/verify-otp', validateBody(verifyOtpSchema), asyncHandler(asyn
     throw new AppError('Terlalu banyak percobaan OTP salah. Silakan kirim ulang kode OTP baru.', 429, 'OTP_MAX_ATTEMPTS')
   }
 
-  const submittedHash = Buffer.from(hashOtpCode(otp_code), 'hex')
-  const expectedHash = Buffer.from(user.otp_code_hash, 'hex')
-  const matched =
-    submittedHash.length === expectedHash.length && crypto.timingSafeEqual(submittedHash, expectedHash)
+  const matched = verifyOtpHash(otp_code, user.otp_code_hash, user.id)
 
   if (!matched) {
     await db.incrementOtpAttempts(user.id, user.role)
@@ -451,12 +496,13 @@ router.post('/auth/resend-otp', validateBody(resendOtpSchema), asyncHandler(asyn
     throw new AppError('Email akun ini sudah terverifikasi.', 400, 'ALREADY_VERIFIED')
   }
 
+  checkAndMarkOtpCooldown(`resend:${user.id}`)
   const otpCode = generateOtpCode()
   const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS)
   await db.setUserOtp(
     user.id,
     {
-      otpCodeHash: hashOtpCode(otpCode),
+      otpCodeHash: hashOtpCode(otpCode, user.id),
       otpExpiresAt
     },
     user.role
@@ -528,7 +574,7 @@ router.post('/auth/change-unverified-email', validateBody(changeUnverifiedEmailS
     user.email,
     trimmedNew,
     {
-      otpCodeHash: hashOtpCode(otpCode),
+      otpCodeHash: hashOtpCode(otpCode, user.id),
       otpExpiresAt
     },
     user.role
@@ -562,8 +608,10 @@ router.post('/auth/logout', (_req, res) => {
 router.post('/auth/forgot-password', validateBody(forgotPasswordSchema), asyncHandler(async (req, res) => {
   const email = req.validatedBody.email.trim().toLowerCase()
   const roleHint = req.validatedBody.role || null
+  checkAndMarkOtpCooldown(`forgot:${email}:${roleHint || 'any'}`)
+
   const user = await db.findUserByEmail(email, roleHint)
-  if (!user) {
+  if (!user || user.is_suspended) {
     return sendSuccess(
       res,
       { requested: true },
@@ -576,13 +624,13 @@ router.post('/auth/forgot-password', validateBody(forgotPasswordSchema), asyncHa
   await db.setUserOtp(
     user.id,
     {
-      otpCodeHash: hashOtpCode(otpCode),
+      otpCodeHash: hashOtpCode(otpCode, user.id),
       otpExpiresAt
     },
     user.role
   )
 
-  const emailStatus = await sendOtpEmail({
+  await sendOtpEmail({
     to: user.email,
     fullName: user.full_name,
     otpCode,
@@ -592,13 +640,9 @@ router.post('/auth/forgot-password', validateBody(forgotPasswordSchema), asyncHa
   return sendSuccess(
     res,
     {
-      requested: true,
-      email_status: emailStatus,
-      expires_in_seconds: Math.floor(OTP_TTL_MS / 1000)
+      requested: true
     },
-    emailStatus.sent
-      ? 'Kode OTP reset kata sandi telah dikirim ke email Anda.'
-      : 'Kode reset dibuat. Periksa konfigurasi pengiriman email.'
+    'Jika email terdaftar, kode OTP reset kata sandi telah dikirimkan.'
   )
 }))
 
@@ -606,23 +650,29 @@ router.post('/auth/reset-password', validateBody(resetPasswordSchema), asyncHand
   const { email, otp_code, new_password, role } = req.validatedBody
   const cleanEmail = email.trim().toLowerCase()
   const user = await db.findUserByEmail(cleanEmail, role || null)
-  if (!user || !user.otp_code_hash) {
+  if (!user || !user.otp_code_hash || !user.otp_expires_at) {
     throw new AppError('Kode OTP reset tidak valid atau belum diminta.', 400, 'INVALID_OTP')
   }
-  if (user.otp_expires_at && new Date(user.otp_expires_at).getTime() < Date.now()) {
+  if (user.is_suspended) {
+    throw new AppError('Akun Anda sedang ditangguhkan oleh Administrator.', 403, 'ACCOUNT_SUSPENDED')
+  }
+  if (new Date(user.otp_expires_at).getTime() < Date.now()) {
     throw new AppError('Kode OTP reset sudah kedaluwarsa.', 400, 'OTP_EXPIRED')
   }
   if (Number(user.otp_attempts || 0) >= OTP_MAX_ATTEMPTS) {
     throw new AppError('Terlalu banyak percobaan OTP gagal. Minta kode OTP baru.', 429, 'OTP_MAX_ATTEMPTS')
   }
 
-  if (hashOtpCode(otp_code) !== user.otp_code_hash) {
+  if (!verifyOtpHash(otp_code, user.otp_code_hash, user.id)) {
     await db.incrementOtpAttempts(user.id, user.role)
     throw new AppError('Kode OTP reset tidak sesuai.', 400, 'INVALID_OTP')
   }
 
   if (isSupabaseEnabled && supabaseAdmin && user.id && !String(user.id).startsWith('usr-') && !String(user.id).startsWith('orgu-')) {
-    await supabaseAdmin.auth.admin.updateUserById(user.id, { password: new_password }).catch(() => {})
+    const { error: sbPassErr } = await supabaseAdmin.auth.admin.updateUserById(user.id, { password: new_password })
+    if (sbPassErr) {
+      throw new AppError('Gagal memperbarui kata sandi pada penyedia autentikasi.', 500, 'PASSWORD_RESET_FAILED')
+    }
   }
 
   await db.resetUserPassword(user.id, hashPassword(new_password), user.role)
@@ -670,11 +720,13 @@ router.get('/auth/oauth/status', (_req, res) => {
 router.get('/auth/google', (req, res, next) => {
   const role = req.query.role === 'organizer' ? 'organizer' : 'customer'
   const organizationName = typeof req.query.organization_name === 'string' ? req.query.organization_name.trim() : ''
+  const nonce = crypto.randomBytes(16).toString('hex')
   const state = encodeOAuthState({
     origin: typeof req.query.origin === 'string' ? req.query.origin : undefined,
     next: typeof req.query.next === 'string' ? req.query.next : role === 'organizer' ? '/dashboard/billing' : '/events',
     role,
-    organization_name: organizationName
+    organization_name: organizationName,
+    nonce
   })
   const decoded = decodeOAuthState(state)
   const errorRedirectPath = role === 'organizer' ? '/organizer/login' : '/login'
@@ -682,10 +734,16 @@ router.get('/auth/google', (req, res, next) => {
   if (!isGoogleOAuthEnabled) {
     return res.redirect(
       `${decoded.origin}${errorRedirectPath}?oauth_error=${encodeURIComponent(
-        'Google OAuth belum dikonfigurasi di .env backend (GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET).'
+        'Google OAuth belum dikonfigurasi di server.'
       )}`
     )
   }
+
+  const isProd = env.nodeEnv === 'production' || Boolean(process.env.VERCEL)
+  res.setHeader(
+    'Set-Cookie',
+    `terra_oauth_nonce=${encodeURIComponent(nonce)}; HttpOnly; SameSite=Lax; Path=/api/v1/auth/google/callback; Max-Age=900${isProd ? '; Secure' : ''}`
+  )
 
   return passport.authenticate('google', {
     scope: ['profile', 'email'],
@@ -696,12 +754,32 @@ router.get('/auth/google', (req, res, next) => {
 })
 
 router.get('/auth/google/callback', (req, res, next) => {
-  const { origin, next: nextPath, role } = decodeOAuthState(req.query.state)
+  const { origin, next: nextPath, role, nonce, valid } = decodeOAuthState(req.query.state)
   const errorRedirectPath = role === 'organizer' ? '/organizer/login' : '/login'
+  const cookieNonce = getCookieValue(req, 'terra_oauth_nonce')
+  const isProd = env.nodeEnv === 'production' || Boolean(process.env.VERCEL)
+  res.setHeader(
+    'Set-Cookie',
+    `terra_oauth_nonce=; HttpOnly; SameSite=Lax; Path=/api/v1/auth/google/callback; Max-Age=0${isProd ? '; Secure' : ''}`
+  )
 
   if (!isGoogleOAuthEnabled) {
     return res.redirect(
       `${origin}${errorRedirectPath}?oauth_error=${encodeURIComponent('Google OAuth belum aktif di server.')}`
+    )
+  }
+
+  const nonceBuf = Buffer.from(nonce || '')
+  const cookieBuf = Buffer.from(cookieNonce || '')
+  const nonceValid =
+    valid &&
+    nonceBuf.length > 0 &&
+    nonceBuf.length === cookieBuf.length &&
+    crypto.timingSafeEqual(nonceBuf, cookieBuf)
+
+  if (!nonceValid) {
+    return res.redirect(
+      `${origin}${errorRedirectPath}?oauth_error=${encodeURIComponent('Sesi OAuth tidak valid atau telah kedaluwarsa. Silakan ulangi login.')}`
     )
   }
 
@@ -786,12 +864,21 @@ router.post('/auth/accept-invite', validateBody(acceptInviteSchema), asyncHandle
   }
 
   const existing = await db.findUserByEmail(invite.email, 'organizer')
-  if (!isSupabaseEnabled && existing?.password_hash && !verifyPassword(password, existing.password_hash)) {
-    throw new AppError(
-      'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
-      401,
-      'INVALID_CREDENTIALS'
-    )
+  if (existing) {
+    if (!existing.password_hash) {
+      throw new AppError(
+        'Akun dengan email ini terdaftar via Google OAuth. Silakan login melalui Google terlebih dahulu.',
+        409,
+        'OAUTH_ACCOUNT_USE_GOOGLE'
+      )
+    }
+    if (!verifyPassword(password, existing.password_hash)) {
+      throw new AppError(
+        'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
+        401,
+        'INVALID_CREDENTIALS'
+      )
+    }
   }
   userPayload = await db.upsertUser({
     id: userPayload?.id || existing?.id || `usr-team-${Date.now()}`,

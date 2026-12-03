@@ -530,7 +530,11 @@ export async function listOrganizationsForUser(user) {
     return store.organizations.filter(
       (o) =>
         o.created_by === user.id ||
-        o.members.some((m) => m.user_id === user.id || m.email?.toLowerCase() === user.email?.toLowerCase())
+        o.members.some(
+          (m) =>
+            m.status === 'active' &&
+            (m.user_id === user.id || m.email?.toLowerCase() === user.email?.toLowerCase())
+        )
     )
   }
   if (user.role === 'admin') {
@@ -548,6 +552,7 @@ export async function listOrganizationsForUser(user) {
         {
           members: {
             some: {
+              status: 'active',
               OR: [
                 { user_id: user.id },
                 ...(user.email ? [{ email: { equals: user.email, mode: 'insensitive' } }] : [])
@@ -575,11 +580,16 @@ export async function findOrganizationById(id) {
 export async function isOrgMember(orgId, user) {
   const org = await findOrganizationById(orgId)
   if (!org) throw new AppError('Organisasi tidak ditemukan.', 404, 'ORG_NOT_FOUND')
-  if (user.role === 'admin') return { org, allowed: true }
-  const isMember = (org.members || []).some(
+  if (user.role === 'admin') return { org, allowed: true, member: { role: 'Owner', status: 'active' } }
+  const matchedMember = (org.members || []).find(
     (m) => (m.user_id === user.id || m.email?.toLowerCase() === user.email?.toLowerCase()) && m.status === 'active'
   )
-  return { org, allowed: isMember || org.created_by === user.id }
+  const isCreator = org.created_by === user.id
+  return {
+    org,
+    allowed: Boolean(matchedMember || isCreator),
+    member: matchedMember || (isCreator ? { user_id: user.id, email: user.email, role: 'Owner', status: 'active' } : null)
+  }
 }
 
 export async function createOrganization(data, user) {
@@ -633,13 +643,16 @@ export async function createOrganization(data, user) {
 export async function isUserOrgMember(user, organizationId) {
   if (!user || !organizationId) return false
   if (user.role === 'admin') return true
+  if (user.role === 'customer') return false
   if (!usePrisma()) {
     const org = store.organizations.find((o) => o.id === organizationId)
     if (!org) return false
     return (
       org.created_by === user.id ||
       (org.members || []).some(
-        (m) => m.user_id === user.id || (user.email && m.email?.toLowerCase() === user.email.toLowerCase())
+        (m) =>
+          m.status === 'active' &&
+          (m.user_id === user.id || (user.email && m.email?.toLowerCase() === user.email.toLowerCase()))
       )
     )
   }
@@ -650,7 +663,9 @@ export async function isUserOrgMember(user, organizationId) {
   if (!org) return false
   if (org.created_by === user.id) return true
   return (org.members || []).some(
-    (m) => m.user_id === user.id || (user.email && m.email?.toLowerCase() === user.email.toLowerCase())
+    (m) =>
+      m.status === 'active' &&
+      (m.user_id === user.id || (user.email && m.email?.toLowerCase() === user.email.toLowerCase()))
   )
 }
 
@@ -690,9 +705,23 @@ export async function deleteOrganization(id) {
     const idx = store.organizations.findIndex((o) => o.id === id)
     if (idx === -1) throw new AppError('Organisasi tidak ditemukan.', 404, 'ORG_NOT_FOUND')
     store.organizations.splice(idx, 1)
+    const nowIso = new Date().toISOString()
+    store.events
+      .filter((e) => e.organization_id === id && !e.deleted_at)
+      .forEach((e) => {
+        e.deleted_at = nowIso
+        e.publication_status = 'Unpublished'
+      })
     return { id }
   }
-  await prisma.organization.update({ where: { id }, data: { deleted_at: new Date() } })
+  const now = new Date()
+  await runTransaction(async (tx) => {
+    await tx.organization.update({ where: { id }, data: { deleted_at: now } })
+    await tx.event.updateMany({
+      where: { organization_id: id, deleted_at: null },
+      data: { deleted_at: now, publication_status: 'Unpublished' }
+    })
+  })
   return { id }
 }
 
@@ -808,6 +837,7 @@ export async function removeOrganizationMember(orgId, memberId) {
 export async function getUserEventPermissions(user, eventId) {
   if (!user) return []
   if (user.role === 'admin') return ALL_EVENT_PERMISSIONS
+  if (user.role === 'customer') return []
 
   if (!usePrisma()) {
     const evt = store.events.find((e) => e.id === eventId && !e.deleted_at)
@@ -818,7 +848,10 @@ export async function getUserEventPermissions(user, eventId) {
       org &&
       (org.created_by === user.id ||
         org.members?.some(
-          (m) => (m.user_id === user.id || m.email === user.email) && ['Owner', 'Admin'].includes(m.role)
+          (m) =>
+            m.status === 'active' &&
+            (m.user_id === user.id || m.email?.toLowerCase() === user.email?.toLowerCase()) &&
+            ['Owner', 'Admin'].includes(m.role)
         ))
     ) {
       return ALL_EVENT_PERMISSIONS
@@ -826,6 +859,7 @@ export async function getUserEventPermissions(user, eventId) {
     const member = store.teamMembers.find(
       (m) =>
         m.event_id === eventId &&
+        String(m.status || '').toLowerCase() === 'active' &&
         ((m.user_id && m.user_id === user.id) || m.email?.toLowerCase() === user.email?.toLowerCase())
     )
     if (!member) return []
@@ -840,7 +874,7 @@ export async function getUserEventPermissions(user, eventId) {
       teamMembers: true
     }
   })
-  if (!evt) return []
+  if (!evt || evt.organization?.deleted_at) return []
   if (evt.created_by === user.id) return ALL_EVENT_PERMISSIONS
 
   const org = evt.organization
@@ -849,6 +883,7 @@ export async function getUserEventPermissions(user, eventId) {
     (org.created_by === user.id ||
       org.members.some(
         (m) =>
+          m.status === 'active' &&
           (m.user_id === user.id || m.email?.toLowerCase() === user.email?.toLowerCase()) &&
           ['Owner', 'Admin'].includes(m.role)
       ))
@@ -857,7 +892,9 @@ export async function getUserEventPermissions(user, eventId) {
   }
 
   const member = evt.teamMembers.find(
-    (m) => (m.user_id && m.user_id === user.id) || m.email?.toLowerCase() === user.email?.toLowerCase()
+    (m) =>
+      String(m.status || '').toLowerCase() === 'active' &&
+      ((m.user_id && m.user_id === user.id) || m.email?.toLowerCase() === user.email?.toLowerCase())
   )
   if (!member) return []
   if (member.role === 'Owner') return ALL_EVENT_PERMISSIONS
@@ -1515,7 +1552,7 @@ export async function acceptTeamInvite(token, userPayload) {
           id: `om-${Date.now()}`,
           user_id: userPayload.id,
           email: userPayload.email,
-          role: member?.role || 'Staff',
+          role: 'Staff',
           status: 'active'
         })
       }
@@ -1531,7 +1568,11 @@ export async function acceptTeamInvite(token, userPayload) {
       include: { event: true, member: true }
     })
     if (!invite) throw new AppError('Undangan kepanitiaan tidak ditemukan atau sudah kedaluwarsa.', 404, 'INVITE_NOT_FOUND')
-    if (String(invite.status || '').toLowerCase() === 'accepted') {
+    const claimed = await tx.teamInvite.updateMany({
+      where: { id: invite.id, status: { in: ['Pending', 'pending'] } },
+      data: { status: 'Accepted', accepted_at: new Date() }
+    })
+    if (claimed.count === 0) {
       throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
     }
 
@@ -1543,10 +1584,6 @@ export async function acceptTeamInvite(token, userPayload) {
         status: 'Active',
         accepted_at: new Date()
       }
-    })
-    await tx.teamInvite.update({
-      where: { id: invite.id },
-      data: { status: 'Accepted', accepted_at: new Date() }
     })
     if (invite.event?.organization_id) {
       await tx.organizationMember.upsert({
@@ -1562,7 +1599,7 @@ export async function acceptTeamInvite(token, userPayload) {
           user_id: userPayload.id,
           name: userPayload.full_name,
           email: userPayload.email,
-          role: updatedMember.role || 'Staff',
+          role: 'Staff',
           status: 'active'
         }
       })
@@ -2214,6 +2251,15 @@ export async function findOrderByOrderNumber(reference: string) {
   if (!clean) throw new AppError('Order tidak ditemukan.', 404, 'ORDER_NOT_FOUND')
   const baseRef = clean.replace(/-R[A-Z0-9]+$/i, '')
   if (!usePrisma()) {
+    const attempt =
+      store.paymentAttempts.find((a) => a.gateway_order_id === clean && a.local_type === 'order') ||
+      (baseRef !== clean
+        ? store.paymentAttempts.find((a) => a.gateway_order_id === baseRef && a.local_type === 'order')
+        : null)
+    if (attempt) {
+      const byAttempt = store.orders.find((o) => o.id === attempt.local_id)
+      if (byAttempt) return byAttempt
+    }
     const ord = store.orders.find(
       (o) =>
         o.order_number === clean ||
@@ -2224,7 +2270,21 @@ export async function findOrderByOrderNumber(reference: string) {
     if (!ord) throw new AppError('Order tidak ditemukan.', 404, 'ORDER_NOT_FOUND')
     return ord
   }
-  const orFilters: any[] = [{ order_number: clean }, { id: clean }]
+
+  const attemptIds = baseRef && baseRef !== clean ? [clean, baseRef] : [clean]
+  for (const gatewayOrderId of attemptIds) {
+    const attempt = await prisma.paymentAttempt.findUnique({ where: { gateway_order_id: gatewayOrderId } })
+    if (attempt?.local_type === 'order') {
+      const byAttempt = await prisma.order.findUnique({ where: { id: attempt.local_id } })
+      if (byAttempt) return byAttempt
+    }
+  }
+
+  const orFilters: any[] = [
+    { order_number: clean },
+    { id: clean },
+    { payment_metadata: { path: ['midtrans_order_id'], equals: clean } }
+  ]
   if (baseRef && baseRef !== clean) {
     orFilters.push({ order_number: baseRef })
   }
@@ -2491,14 +2551,20 @@ export async function expireOrCancelOrderFromGateway(
     }
 
     if (locked.ticket_type_id) {
-      const tkt = await tx.ticketType.findUnique({ where: { id: locked.ticket_type_id } })
+      const tktRows: any[] = await tx.$queryRaw`
+        SELECT id, quantity, sold_quantity, status
+        FROM ticket_types
+        WHERE id = ${locked.ticket_type_id}
+        FOR UPDATE
+      `
+      const tkt = tktRows[0]
       if (tkt) {
         const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - Number(locked.quantity || 0))
         await tx.ticketType.update({
           where: { id: tkt.id },
           data: {
             sold_quantity: nextSold,
-            ...(tkt.status === 'Sold Out' && nextSold < tkt.quantity ? { status: 'On Sale' } : {})
+            ...(tkt.status === 'Sold Out' && nextSold < Number(tkt.quantity) ? { status: 'On Sale' } : {})
           }
         })
       }
@@ -2525,7 +2591,13 @@ export async function cancelOrder(orderId, userId, isAdminOrAuthorized = false) 
   if (!usePrisma()) return store.cancelOrder(orderId, userId, isAdminOrAuthorized)
 
   return runTransaction(async (tx) => {
-    const order = await tx.order.findUnique({ where: { id: orderId } })
+    const lockedOrders: any[] = await tx.$queryRaw`
+      SELECT id, order_number, event_id, customer_id, ticket_type_id, quantity, order_status, payment_status
+      FROM orders
+      WHERE id = ${orderId}
+      FOR UPDATE
+    `
+    const order = lockedOrders[0]
     if (!order) throw new AppError('Order tidak ditemukan.', 404, 'ORDER_NOT_FOUND')
     if (!isAdminOrAuthorized && order.customer_id !== userId) {
       throw new AppError('Tidak memiliki izin membatalkan order ini.', 403, 'FORBIDDEN')
@@ -2547,14 +2619,20 @@ export async function cancelOrder(orderId, userId, isAdminOrAuthorized = false) 
     }
 
     if (order.ticket_type_id) {
-      const tkt = await tx.ticketType.findUnique({ where: { id: order.ticket_type_id } })
+      const tktRows: any[] = await tx.$queryRaw`
+        SELECT id, quantity, sold_quantity, status
+        FROM ticket_types
+        WHERE id = ${order.ticket_type_id}
+        FOR UPDATE
+      `
+      const tkt = tktRows[0]
       if (tkt) {
-        const nextSold = Math.max(0, tkt.sold_quantity - order.quantity)
+        const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - Number(order.quantity || 0))
         await tx.ticketType.update({
           where: { id: tkt.id },
           data: {
             sold_quantity: nextSold,
-            ...(tkt.status === 'Sold Out' && nextSold < tkt.quantity ? { status: 'On Sale' } : {})
+            ...(tkt.status === 'Sold Out' && nextSold < Number(tkt.quantity) ? { status: 'On Sale' } : {})
           }
         })
       }
@@ -2564,7 +2642,10 @@ export async function cancelOrder(orderId, userId, isAdminOrAuthorized = false) 
       where: { id: orderId },
       data: { order_status: 'Cancelled' }
     })
-    await tx.ticket.updateMany({ where: { order_id: orderId }, data: { status: 'Cancelled' } })
+    await tx.ticket.updateMany({
+      where: { order_id: orderId, status: { in: ['Active', 'Pending'] } },
+      data: { status: 'Cancelled' }
+    })
     await tx.participant.updateMany({ where: { order_id: orderId }, data: { registration_status: 'Cancelled' } })
     if (isAdminOrAuthorized && order.order_number) {
       await tx.financeIncome.deleteMany({
@@ -2639,6 +2720,7 @@ export async function findTicketEventIdByCode(code) {
         ...(cleanCode ? [{ ticket_code: { equals: cleanCode, mode: 'insensitive' } }] : []),
         { qr_token_hash: hashed },
         { qr_token_hash: raw },
+        { qr_payload: raw },
         { id: raw }
       ]
     },
@@ -2675,10 +2757,16 @@ export async function validateOrCheckIn(codeOrQr, station, operatorId, commitChe
     }
     const evt = await tx.event.findFirst({
       where: { id: ticket.event_id, deleted_at: null },
-      select: { id: true, status: true }
+      select: { id: true, status: true, publication_status: true }
     })
-    if (evt && evt.status === 'Cancelled') {
+    if (!evt) {
+      throw new AppError('Event tiket tidak ditemukan atau telah dihapus.', 404, 'EVENT_NOT_FOUND')
+    }
+    if (evt.status === 'Cancelled') {
       throw new AppError('Event telah dibatalkan sehingga check-in ditutup.', 409, 'EVENT_CANCELLED')
+    }
+    if (evt.publication_status === 'Suspended') {
+      throw new AppError('Event sedang ditangguhkan oleh Admin sehingga check-in ditutup.', 409, 'EVENT_SUSPENDED')
     }
     if (parsed.isTerraQr && parsed.eventId && ticket.event_id !== parsed.eventId) {
       throw new AppError('Payload QR Code tidak sesuai dengan event tiket.', 400, 'INVALID_QR_PAYLOAD')
@@ -3392,6 +3480,7 @@ export async function listMarketplaceEvents({
     publication_status: 'Published',
     status: { not: 'Cancelled' },
     visibility: 'public',
+    organization: { deleted_at: null },
     ...(category ? { category } : {}),
     ...(format ? { location_type: format } : {}),
     ...(location
@@ -3592,6 +3681,7 @@ export async function getPublicEventBySlugOrId(slug) {
       publication_status: 'Published',
       status: { not: 'Cancelled' },
       visibility: 'public',
+      organization: { deleted_at: null },
       OR: [{ slug }, { id: slug }]
     },
     include: {
@@ -3860,6 +3950,7 @@ export async function ensureOrganizerDefaultOrganization(user, preferredName = '
   return createOrganization(
     {
       name: orgTitle,
+      slug: `${slugify(orgTitle) || 'terra-studio'}-${crypto.randomBytes(2).toString('hex')}`,
       description: `Organisasi penyelenggara event ${orgTitle}.`,
       email: user.email,
       website: 'https://terra.concern.web.id'

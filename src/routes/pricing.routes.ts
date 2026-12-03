@@ -2,7 +2,13 @@ import { Router } from 'express'
 import { requireAuth } from '../middleware/auth.middleware.js'
 import { requireEventPermission, requireOrganizerOrAdmin } from '../middleware/role.middleware.js'
 import { validateBody } from '../middleware/validate.middleware.js'
-import { billingCheckoutSchema, billingPreviewSchema, subscribeCheckoutSchema } from '../validators/schemas.js'
+import {
+  applyBundleSchema,
+  billingCheckoutSchema,
+  billingPreviewSchema,
+  downgradePlanSchema,
+  subscribeCheckoutSchema
+} from '../validators/schemas.js'
 import { uploadBufferToStorage, uploadSingleFile } from '../services/storage.service.js'
 import { createOrGetBillingSnapSession } from '../services/payment-orchestrator.service.js'
 import { getPaymentConfigStatus, isMidtransConfigured } from '../services/payment.service.js'
@@ -33,16 +39,13 @@ router.post('/events/:id/subscription/trial', requireAuth, requireOrganizerOrAdm
   return sendSuccess(res, entitlement, '14 Days Pro Access berhasil diaktifkan untuk event ini!', 201)
 }))
 
-router.post('/events/:id/subscription/apply-bundle', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
-  const creditId = req.body?.bundle_credit_id
-  if (!creditId) throw new AppError('Pilih paket bundle credit terlebih dahulu.', 400, 'BUNDLE_CREDIT_REQUIRED')
-  const entitlement = await pricingDb.applyBundleCreditToEvent(req.params.id, creditId, req.user)
+router.post('/events/:id/subscription/apply-bundle', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(applyBundleSchema), asyncHandler(async (req, res) => {
+  const entitlement = await pricingDb.applyBundleCreditToEvent(req.params.id, req.validatedBody.bundle_credit_id, req.user)
   return sendSuccess(res, entitlement, 'Kuota bundle berhasil diterapkan ke event ini.')
 }))
 
-router.post('/events/:id/subscription/downgrade', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
-  const targetPlan = req.body?.plan_code || 'free'
-  const entitlement = await pricingDb.downgradeEventPlan(req.params.id, targetPlan, req.user)
+router.post('/events/:id/subscription/downgrade', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(downgradePlanSchema), asyncHandler(async (req, res) => {
+  const entitlement = await pricingDb.downgradeEventPlan(req.params.id, req.validatedBody.plan_code, req.user)
   return sendSuccess(res, entitlement, `Paket event diturunkan ke ${entitlement.plan_name}. Semua data historis tetap tersimpan.`)
 }))
 
@@ -58,6 +61,12 @@ router.get('/billing/transactions', requireAuth, requireOrganizerOrAdmin, asyncH
 
 router.post('/billing/subscribe', requireAuth, requireOrganizerOrAdmin, validateBody(subscribeCheckoutSchema), asyncHandler(async (req, res) => {
   const { organization_id, force_new } = req.validatedBody
+  if (organization_id && req.user.role !== 'admin') {
+    const { allowed } = await db.isOrgMember(organization_id, req.user)
+    if (!allowed) {
+      throw new AppError('Anda bukan anggota organisasi ini.', 403, 'ORG_FORBIDDEN')
+    }
+  }
   const result = await pricingDb.createOrReuseSubscriptionCheckout(req.user, {
     organization_id: organization_id || null,
     force_new: Boolean(force_new)
@@ -96,10 +105,22 @@ router.post('/billing/subscribe', requireAuth, requireOrganizerOrAdmin, validate
 }))
 
 router.post('/billing/checkout', requireAuth, requireOrganizerOrAdmin, validateBody(billingCheckoutSchema), asyncHandler(async (req, res) => {
-  if (req.validatedBody.organization_id) {
+  if (req.validatedBody.organization_id && req.user.role !== 'admin') {
     const { allowed } = await db.isOrgMember(req.validatedBody.organization_id, req.user)
-    if (!allowed && req.user.role !== 'admin') {
+    if (!allowed) {
       throw new AppError('Anda bukan anggota organisasi ini.', 403, 'ORG_FORBIDDEN')
+    }
+  }
+  if (req.validatedBody.event_id && req.user.role !== 'admin') {
+    const [evt, perms] = await Promise.all([
+      db.getEventOrThrow(req.validatedBody.event_id),
+      db.getUserEventPermissions(req.user, req.validatedBody.event_id)
+    ])
+    if (!perms.includes('Edit Event')) {
+      throw new AppError('Anda tidak memiliki izin mengelola billing event ini.', 403, 'FORBIDDEN_PERMISSION')
+    }
+    if (req.validatedBody.organization_id && evt.organization_id !== req.validatedBody.organization_id) {
+      throw new AppError('Event tidak berasal dari organisasi yang dipilih.', 403, 'FORBIDDEN_ORG')
     }
   }
   const result = await pricingDb.createBillingCheckout(req.user, req.validatedBody)

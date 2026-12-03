@@ -2,13 +2,23 @@ import { env } from '../config/env.js'
 
 const SENSITIVE_KEYS = new Set([
   'password',
+  'password_hash',
   'token',
   'access_token',
   'refresh_token',
+  'otp_session_token',
+  'otp_code',
+  'otp_code_hash',
   'authorization',
   'secret',
   'smtppass',
-  'resendapikey'
+  'resendapikey',
+  'api_key',
+  'previewurl',
+  'inviteurl',
+  'recipient',
+  'email',
+  'phone'
 ])
 
 function redactMeta(value: any, depth = 0): any {

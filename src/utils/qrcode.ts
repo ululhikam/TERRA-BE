@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import dns from 'node:dns/promises'
+import net from 'node:net'
 import QRCode from 'qrcode'
 import sharp from 'sharp'
 import { env } from '../config/env.js'
@@ -59,27 +61,54 @@ export function resolveEventBranding(event = null) {
   }
 }
 
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').toLowerCase()
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number)
+    const [a, b] = parts
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::1' || clean === '::') return true
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) return true
+    return false
+  }
+  return true
+}
+
 export function isSafePublicImageUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || '').trim())
     const isProd = env.nodeEnv === 'production'
     if (isProd && u.protocol !== 'https:') return false
     if (!isProd && u.protocol !== 'https:' && u.protocol !== 'http:') return false
-    const host = u.hostname.toLowerCase()
-    if (
-      host === 'localhost' ||
-      host === '::1' ||
-      host === '[::1]' ||
-      host === '0.0.0.0' ||
-      host.startsWith('127.') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
+    if (u.username || u.password) return false
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return false
+    }
+    if (net.isIP(host) && isPrivateOrReservedIp(host)) {
       return false
     }
     return true
+  } catch {
+    return false
+  }
+}
+
+async function assertResolvedPublicHost(urlStr: string): Promise<boolean> {
+  try {
+    const u = new URL(urlStr)
+    const host = u.hostname.replace(/^\[|\]$/g, '')
+    if (net.isIP(host)) return !isPrivateOrReservedIp(host)
+    const records = await dns.lookup(host, { all: true })
+    if (!records.length) return false
+    return records.every((r) => !isPrivateOrReservedIp(r.address))
   } catch {
     return false
   }
@@ -92,7 +121,8 @@ async function fetchRawLogoImage(logoUrl) {
   if (clean.startsWith('data:image/')) {
     const commaIdx = clean.indexOf(',')
     if (commaIdx === -1) return null
-    const meta = clean.slice(0, commaIdx)
+    const meta = clean.slice(0, commaIdx).toLowerCase()
+    if (meta.includes('svg')) return null
     const body = clean.slice(commaIdx + 1)
     if (meta.includes(';base64')) {
       return Buffer.from(body, 'base64')
@@ -104,7 +134,7 @@ async function fetchRawLogoImage(logoUrl) {
     return null
   }
 
-  if (!isSafePublicImageUrl(clean)) {
+  if (!isSafePublicImageUrl(clean) || !(await assertResolvedPublicHost(clean))) {
     return null
   }
 
@@ -116,6 +146,7 @@ async function fetchRawLogoImage(logoUrl) {
   try {
     const res = await fetch(clean, {
       signal: AbortSignal.timeout(3500),
+      redirect: 'manual',
       headers: { Accept: 'image/*' }
     })
     if (!res.ok) return null

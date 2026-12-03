@@ -133,13 +133,42 @@ router.post(
 
 router.post('/orders/:id/cancel', requireAuth, asyncHandler(async (req, res) => {
   const existing = await ticketingService.assertOrderAccessById(req.params.id, req.user)
+  const perms =
+    req.user.role === 'admin'
+      ? ['Manage Tickets']
+      : await getUserEventPermissions(req.user, existing.event_id)
+  const isAdminOrAuthorized = req.user.role === 'admin' || perms.includes('Manage Tickets')
+
+  if (!isAdminOrAuthorized && ['Paid', 'Verified'].includes(existing.payment_status)) {
+    throw new AppError(
+      'Order yang sudah dibayar tidak dapat dibatalkan sendiri. Hubungi penyelenggara.',
+      409,
+      'ORDER_ALREADY_PAID'
+    )
+  }
+
   if (existing.payment_provider === 'midtrans' && existing.payment_status === 'Pending') {
     const midtransId = existing.payment_metadata?.midtrans_order_id || existing.order_number
     if (midtransId) {
-      await cancelMidtransTransaction(midtransId).catch(() => {})
+      const cancelRes: any = await cancelMidtransTransaction(midtransId)
+      if (cancelRes?.unreachable) {
+        throw new AppError(
+          'Gagal membatalkan sesi pembayaran di Midtrans. Coba beberapa saat lagi.',
+          502,
+          'PAYMENT_GATEWAY_UNREACHABLE'
+        )
+      }
+      if (!cancelRes?.skipped && !cancelRes?.cancelled && !cancelRes?.not_found_or_closed) {
+        throw new AppError(
+          'Pembayaran sedang diproses di Midtrans dan tidak dapat dibatalkan.',
+          409,
+          'PAYMENT_CANCEL_CONFLICT'
+        )
+      }
     }
   }
-  const order = await db.cancelOrder(existing.id, req.user.id, true)
+
+  const order = await db.cancelOrder(existing.id, req.user.id, isAdminOrAuthorized)
   return sendSuccess(res, order, 'Pesanan dibatalkan dan kuota tiket dikembalikan.')
 }))
 
@@ -165,7 +194,7 @@ router.get('/emails/:id/preview', optionalAuth, asyncHandler(async (req, res) =>
   res.removeHeader('X-Frame-Options')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'self' https://terra.concern.web.id https://*.concern.web.id https://terra-concern.vercel.app https://*.vercel.app http://localhost:5173;"
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'self' https://terra.concern.web.id http://localhost:5173;"
   )
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   return res.status(200).send(email.html)

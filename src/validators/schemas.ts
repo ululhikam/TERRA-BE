@@ -1,37 +1,50 @@
 import { z } from 'zod'
 
+const optionalHttpUrlSchema = z
+  .string()
+  .trim()
+  .max(2048, 'URL maksimal 2048 karakter.')
+  .refine((v) => !v || /^https?:\/\//i.test(v), 'URL harus menggunakan protokol http:// atau https://')
+
+const passwordFieldSchema = (minLen = 6, minMsg?: string) =>
+  z
+    .string()
+    .min(minLen, minMsg)
+    .max(128, 'Kata sandi maksimal 128 karakter.')
+    .refine((v) => v.trim().length > 0, 'Kata sandi tidak boleh hanya berisi spasi.')
+
 export const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
+  email: z.string().email().max(254),
+  password: z.string().min(1).max(128),
   portal_role: z.enum(['customer', 'organizer', 'admin']).default('customer')
 })
 
 export const registerSchema = z.object({
-  full_name: z.string().min(2),
-  email: z.string().email(),
-  password: z.string().min(6),
+  full_name: z.string().min(2).max(120),
+  email: z.string().email().max(254),
+  password: passwordFieldSchema(6),
   role: z.enum(['customer', 'organizer']).default('customer'),
-  organization_name: z.string().optional().default(''),
-  plan: z.string().optional().default('unsubscribed')
+  organization_name: z.string().max(120).optional().default(''),
+  plan: z.string().max(64).optional().default('unsubscribed')
 })
 
 export const profileUpdateSchema = z.object({
-  full_name: z.string().min(2).optional(),
-  username: z.string().min(3).optional(),
-  phone: z.string().optional(),
-  bio: z.string().optional(),
-  avatar_url: z.string().url().optional().or(z.literal(''))
+  full_name: z.string().min(2).max(120).optional(),
+  username: z.string().min(3).max(60).optional(),
+  phone: z.string().max(40).optional(),
+  bio: z.string().max(1000).optional(),
+  avatar_url: optionalHttpUrlSchema.optional().or(z.literal(''))
 })
 
 export const organizationCreateSchema = z.object({
-  name: z.string().min(2),
-  slug: z.string().min(2).optional(),
-  description: z.string().optional(),
-  email: z.string().email(),
-  phone: z.string().optional(),
-  website: z.string().optional(),
-  logo_url: z.string().optional(),
-  cover_url: z.string().optional()
+  name: z.string().min(2).max(120),
+  slug: z.string().min(2).max(120).optional(),
+  description: z.string().max(2000).optional(),
+  email: z.string().email().max(254),
+  phone: z.string().max(40).optional(),
+  website: optionalHttpUrlSchema.optional(),
+  logo_url: optionalHttpUrlSchema.optional(),
+  cover_url: optionalHttpUrlSchema.optional()
 })
 
 export const organizationMemberSchema = z.object({
@@ -45,7 +58,7 @@ export const speakerItemSchema = z.object({
   type: z.string().default('Pemateri'),
   role_title: z.string().optional().default(''),
   topic: z.string().optional().default(''),
-  avatar_url: z.string().optional().default('')
+  avatar_url: optionalHttpUrlSchema.optional().default('')
 })
 
 export const scheduleItemSchema = z.object({
@@ -70,13 +83,13 @@ export const eventCreateSchema = z.object({
   description: z.string().optional(),
   category_id: z.string().optional(),
   category: z.string().optional(),
-  poster_url: z.string().optional(),
-  banner_url: z.string().optional(),
-  gallery: z.array(z.string()).optional(),
+  poster_url: optionalHttpUrlSchema.optional(),
+  banner_url: optionalHttpUrlSchema.optional(),
+  gallery: z.array(optionalHttpUrlSchema).max(20).optional(),
   location_type: z.enum(['online', 'offline', 'hybrid']).default('offline'),
-  location_name: z.string().optional(),
-  address: z.string().optional(),
-  online_url: z.string().optional(),
+  location_name: z.string().max(200).optional(),
+  address: z.string().max(500).optional(),
+  online_url: optionalHttpUrlSchema.optional(),
   start_at: z.string().min(1),
   end_at: z.string().min(1),
   timezone: z.string().default('Asia/Jakarta'),
@@ -273,7 +286,7 @@ export const vendorSchema = z.object({
 export const sponsorSchema = z.object({
   name: z.string().min(2),
   tier: z.string().min(2),
-  logo_url: z.string().optional(),
+  logo_url: optionalHttpUrlSchema.optional(),
   contribution: z.string().optional(),
   pic: z.string().optional(),
   benefits: z.string().optional(),
@@ -305,7 +318,7 @@ export const categorySchema = z.object({
   name: z.string().min(2),
   description: z.string().optional(),
   icon: z.string().optional(),
-  image_url: z.string().optional(),
+  image_url: optionalHttpUrlSchema.optional(),
   sort_order: z.coerce.number().int().min(0).optional(),
   is_active: z.boolean().optional()
 })
@@ -331,7 +344,7 @@ export const forgotPasswordSchema = z.object({
 export const resetPasswordSchema = z.object({
   email: z.string().email('Format email tidak valid'),
   otp_code: z.string().trim().regex(/^\d{6}$/, 'Kode OTP reset harus 6 digit angka'),
-  new_password: z.string().min(6, 'Kata sandi baru minimal 6 karakter'),
+  new_password: passwordFieldSchema(6, 'Kata sandi baru minimal 6 karakter'),
   role: z.enum(['customer', 'organizer', 'admin']).optional()
 })
 
@@ -343,7 +356,7 @@ export const reportCreateSchema = z.object({
 export const acceptInviteSchema = z.object({
   token: z.string().min(8),
   full_name: z.string().min(2).optional(),
-  password: z.string().min(6)
+  password: passwordFieldSchema(6)
 })
 
 export const oauthSessionSchema = z.object({
@@ -394,7 +407,7 @@ export const adminCreateOrganizerSchema = z.object({
   organization_name: z.string().trim().min(2, 'Nama organisasi minimal 2 karakter'),
   email: z.string().trim().email('Format email tidak valid'),
   phone: z.string().trim().min(6, 'Kontak / No. HP minimal 6 karakter').optional().default(''),
-  password: z.string().min(6, 'Password minimal 6 karakter'),
+  password: passwordFieldSchema(6, 'Password minimal 6 karakter'),
   plan: z.enum(['pro_monthly', 'free_trial']).default('pro_monthly'),
   duration_days: z.coerce.number().int().min(1).max(3650).default(30)
 })
@@ -472,4 +485,31 @@ export const promoUpsertSchema = z.object({
   requires_verification: z.boolean().optional().default(false),
   max_redemptions: z.coerce.number().int().min(1).nullable().optional(),
   is_active: z.boolean().optional().default(true)
+})
+
+export const budgetSchema = z.object({
+  amount: z.coerce.number().finite('Nominal budget harus valid.').min(0, 'Budget tidak boleh negatif.').max(1_000_000_000_000)
+})
+
+export const documentCreateSchema = z.object({
+  file_name: z.string().trim().min(1).max(200).optional(),
+  category: z.string().trim().max(80).optional(),
+  description: z.string().trim().max(1000).optional(),
+  visibility: z.enum(['internal', 'public']).default('internal')
+})
+
+export const surveyResponseSchema = z.object({
+  answers: z.record(z.unknown()).default({})
+})
+
+export const orgVerificationSchema = z.object({
+  documents: z.array(optionalHttpUrlSchema).max(10).optional().default([])
+})
+
+export const applyBundleSchema = z.object({
+  bundle_credit_id: z.string().trim().min(1, 'Pilih paket bundle credit terlebih dahulu.')
+})
+
+export const downgradePlanSchema = z.object({
+  plan_code: z.string().trim().min(1).max(64).optional().default('free')
 })

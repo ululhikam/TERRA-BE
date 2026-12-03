@@ -61,6 +61,8 @@ class BackendStore {
   bundleCredits: any[]
   billingTransactions: any[]
   billingAuditLogs: any[]
+  paymentAttempts: any[]
+  paymentEvents: any[]
   emailOutbox: any[]
 
   constructor() {
@@ -1054,6 +1056,8 @@ class BackendStore {
     this.bundleCredits = []
     this.billingTransactions = []
     this.billingAuditLogs = []
+    this.paymentAttempts = []
+    this.paymentEvents = []
   }
 
   getEvent(eventId) {

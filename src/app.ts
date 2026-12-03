@@ -59,9 +59,19 @@ app.use(
     max: 500,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: skipTestRateLimit
+    skip: (req) => skipTestRateLimit() || req.path === '/v1/payments/midtrans/webhook'
   })
 )
+
+const webhookLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipTestRateLimit
+})
+
+app.use('/api/v1/payments/midtrans/webhook', webhookLimiter)
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -90,7 +100,9 @@ app.use(
     '/api/v1/auth/verify-otp',
     '/api/v1/auth/resend-otp',
     '/api/v1/auth/forgot-password',
-    '/api/v1/auth/reset-password'
+    '/api/v1/auth/reset-password',
+    '/api/v1/auth/change-unverified-email',
+    '/api/v1/auth/accept-invite'
   ],
   authLimiter
 )

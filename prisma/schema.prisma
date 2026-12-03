@@ -898,3 +898,40 @@ model BillingAuditLog {
   @@index([event_id])
   @@map("billing_audit_logs")
 }
+
+model PaymentAttempt {
+  id               String    @id @default(uuid())
+  local_type       String
+  local_id         String
+  gateway          String    @default("midtrans")
+  gateway_order_id String    @unique
+  gross_amount     Int
+  status           String    @default("pending")
+  is_current       Boolean   @default(true)
+  superseded_at    DateTime?
+  transaction_id   String?   @unique
+  expires_at       DateTime?
+  raw_status       Json      @default("{}")
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  @@index([local_type, local_id])
+  @@map("payment_attempts")
+}
+
+model PaymentEvent {
+  id                   String    @id @default(uuid())
+  event_key            String    @unique
+  gateway_order_id     String?
+  transaction_status   String?
+  transaction_id       String?
+  refund_chargeback_id String?
+  payload_sanitized    Json      @default("{}")
+  processed_at         DateTime?
+  processing_result    String?
+  error_message        String?
+  created_at           DateTime  @default(now())
+
+  @@index([gateway_order_id])
+  @@map("payment_events")
+}

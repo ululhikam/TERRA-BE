@@ -30,6 +30,11 @@ function escapeHtml(value = '') {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function stripSubjectControlChars(value = '') {
+  return String(value).replace(/[\r\n\0]+/g, ' ').trim()
 }
 
 export function getEmailConfigStatus() {
@@ -184,7 +189,7 @@ export async function sendTeamInviteEmail({
           </div>
         </div>
         <div style="text-align:center;margin:24px 0;">
-          <a href="${inviteUrl}" style="display:inline-block;background:#000;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:12px 28px;border-radius:999px;">
+          <a href="${escapeHtml(inviteUrl)}" style="display:inline-block;background:#000;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:12px 28px;border-radius:999px;">
             Terima Undangan &amp; Masuk Workspace &rarr;
           </a>
         </div>
@@ -195,7 +200,7 @@ export async function sendTeamInviteEmail({
 
   return sendEmail({
     to,
-    subject: `Undangan Tim Event: ${eventTitle} (${role}) — TERRA`,
+    subject: stripSubjectControlChars(`Undangan Tim Event: ${eventTitle} (${role}) — TERRA`),
     html
   })
 }
@@ -555,9 +560,7 @@ export async function sendTicketOrderEmail({
   logger.info('Ticket QR email processed', {
     emailId,
     orderId,
-    recipient: to,
-    mode,
-    previewUrl
+    mode
   })
 
   return {

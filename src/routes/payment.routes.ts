@@ -27,10 +27,9 @@ router.post(
   '/payments/orders/:orderId/sync',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const midtransOrderId = req.body?.midtrans_order_id ? String(req.body.midtrans_order_id) : undefined
-    const result = await paymentOrchestrator.syncOrderWithMidtrans(req.params.orderId, req.user, {
-      midtransOrderId
-    })
+    // Server-side payment attempts are the only source of truth for the gateway order id.
+    // Any client-supplied midtrans_order_id is intentionally ignored.
+    const result = await paymentOrchestrator.syncOrderWithMidtrans(req.params.orderId, req.user)
     return sendSuccess(res, result, 'Status pembayaran order berhasil disinkronkan.')
   })
 )
@@ -52,10 +51,9 @@ router.post(
   requireAuth,
   requireOrganizerOrAdmin,
   asyncHandler(async (req, res) => {
-    const midtransOrderId = req.body?.midtrans_order_id ? String(req.body.midtrans_order_id) : undefined
-    const result = await paymentOrchestrator.syncBillingWithMidtrans(req.params.txId, req.user, {
-      midtransOrderId
-    })
+    // Server-side payment attempts are the only source of truth for the gateway order id.
+    // Any client-supplied midtrans_order_id is intentionally ignored.
+    const result = await paymentOrchestrator.syncBillingWithMidtrans(req.params.txId, req.user)
     return sendSuccess(res, result, 'Status transaksi billing berhasil disinkronkan.')
   })
 )

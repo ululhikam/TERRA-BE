@@ -34,9 +34,24 @@ router.get('/events', requireAuth, requireOrganizerOrAdmin, asyncHandler(async (
 
 router.post('/events', requireAuth, requireOrganizerOrAdmin, requireDirectOrganizerSubscription, validateBody(eventCreateSchema), asyncHandler(async (req, res) => {
   if (req.user.role !== 'admin') {
-    const { allowed } = await db.isOrgMember(req.validatedBody.organization_id, req.user)
+    const { org, allowed } = await db.isOrgMember(req.validatedBody.organization_id, req.user)
     if (!allowed) {
       throw new AppError('Anda tidak terdaftar sebagai anggota organisasi ini.', 403, 'FORBIDDEN_ORG')
+    }
+    const isCreator = org.created_by === req.user.id
+    const orgMember = (org.members || []).find(
+      (m: any) =>
+        m.status === 'active' &&
+        (m.user_id === req.user.id || (req.user.email && m.email?.toLowerCase() === req.user.email.toLowerCase()))
+    )
+    if (!isCreator && !['Owner', 'Admin', 'Manager'].includes(orgMember?.role || '')) {
+      throw new AppError('Hanya Owner, Admin, atau Manager organisasi yang dapat membuat event baru.', 403, 'ORG_ROLE_FORBIDDEN')
+    }
+  }
+  if (req.validatedBody.parent_event_id) {
+    const parent = await db.getEventOrThrow(req.validatedBody.parent_event_id)
+    if (parent.organization_id !== req.validatedBody.organization_id) {
+      throw new AppError('Parent event harus berasal dari organisasi yang sama.', 403, 'FORBIDDEN_PARENT_EVENT')
     }
   }
   const evt = await db.createEvent(req.validatedBody, req.user)
@@ -54,6 +69,15 @@ router.get('/events/:id/activity-logs', requireAuth, requireOrganizerOrAdmin, re
 
 router.patch('/events/:id', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(eventUpdateSchema), asyncHandler(async (req, res) => {
   const { schedules, ...rest } = req.validatedBody
+  if (rest.parent_event_id) {
+    const [current, parent] = await Promise.all([
+      db.getEventOrThrow(req.params.id),
+      db.getEventOrThrow(rest.parent_event_id)
+    ])
+    if (parent.organization_id !== current.organization_id) {
+      throw new AppError('Parent event harus berasal dari organisasi yang sama.', 403, 'FORBIDDEN_PARENT_EVENT')
+    }
+  }
   const evt = await db.updateEvent(req.params.id, rest, schedules, req.user.id)
   return sendSuccess(res, evt, 'Data event diperbarui.')
 }))
@@ -96,6 +120,10 @@ router.post('/events/:id/publish', requireAuth, requireOrganizerOrAdmin, require
 }))
 
 router.post('/events/:id/unpublish', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+  const current = await db.getEventOrThrow(req.params.id)
+  if (current.publication_status === 'Suspended' && req.user.role !== 'admin') {
+    throw new AppError('Event yang ditangguhkan oleh Admin tidak dapat diubah status publikasinya.', 403, 'EVENT_SUSPENDED')
+  }
   const evt = await db.updateEvent(req.params.id, { publication_status: 'Unpublished' }, undefined, req.user.id)
   return sendSuccess(res, evt, 'Publikasi event ditarik dari marketplace.')
 }))
@@ -143,7 +171,39 @@ router.get('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireEven
   return sendSuccess(res, await db.listTeamMembers(req.params.id))
 }))
 
+async function assertSafeTeamMutation(eventId: string, actor: any, requestedRole?: string, targetMemberId?: string) {
+  if (actor.role === 'admin') return
+  if (['Owner', 'Admin'].includes(String(requestedRole || ''))) {
+    const evt = await db.getEventOrThrow(eventId)
+    const { org } = await db.isOrgMember(evt.organization_id, actor)
+    const isOrgOwnerOrAdmin =
+      evt.created_by === actor.id ||
+      org?.created_by === actor.id ||
+      (org?.members || []).some(
+        (m: any) =>
+          m.status === 'active' &&
+          (m.user_id === actor.id || (actor.email && m.email?.toLowerCase() === actor.email.toLowerCase())) &&
+          ['Owner', 'Admin'].includes(m.role)
+      )
+    if (!isOrgOwnerOrAdmin) {
+      throw new AppError('Hanya Owner atau Admin organisasi yang dapat menetapkan role Owner/Admin.', 403, 'FORBIDDEN_ROLE_ASSIGNMENT')
+    }
+  }
+  if (targetMemberId) {
+    const members = await db.listTeamMembers(eventId)
+    const target = (members || []).find((m: any) => m.id === targetMemberId)
+    if (
+      target &&
+      ((target.user_id && target.user_id === actor.id) ||
+        (actor.email && target.email?.toLowerCase() === actor.email.toLowerCase()))
+    ) {
+      throw new AppError('Anda tidak dapat mengubah hak akses akun Anda sendiri.', 403, 'FORBIDDEN_SELF_ESCALATION')
+    }
+  }
+}
+
 router.post('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireEventModule('team'), requireEventPermission('Manage Team'), validateBody(teamMemberSchema), asyncHandler(async (req, res) => {
+  await assertSafeTeamMutation(req.params.id, req.user, req.validatedBody.role)
   const { evt, member, inviteToken, permissions } = await db.createTeamInvite(req.params.id, req.validatedBody, req.user)
   const inviteUrl = `${env.frontendUrl}/accept-invite?token=${inviteToken}`
   const emailStatus = await sendTeamInviteEmail({
@@ -172,6 +232,7 @@ router.post('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireEve
 }))
 
 router.patch('/events/:id/team/:memberId', requireAuth, requireOrganizerOrAdmin, requireEventModule('team'), requireEventPermission('Manage Team'), validateBody(teamMemberSchema.partial()), asyncHandler(async (req, res) => {
+  await assertSafeTeamMutation(req.params.id, req.user, req.validatedBody.role, req.params.memberId)
   const member = await db.updateTeamMember(req.params.id, req.params.memberId, req.validatedBody)
   return sendSuccess(res, member, 'Hak akses anggota diperbarui.')
 }))

@@ -27,18 +27,18 @@ function csvCell(val) {
 async function assertCanMutateParticipants(user, eventId) {
   if (user.role === 'admin') return
   const perms = await db.getUserEventPermissions(user, eventId)
-  const canMutate = perms.some((p) => ['Edit Event', 'Manage Tickets', 'Manage Check-in'].includes(p))
+  const canMutate = perms.some((p) => ['Edit Event', 'Manage Tickets'].includes(p))
   if (!canMutate) {
-    throw new AppError('Role Anda hanya memiliki akses lihat peserta.', 403, 'FORBIDDEN_PERMISSION')
+    throw new AppError('Role Anda hanya memiliki akses lihat atau check-in peserta.', 403, 'FORBIDDEN_PERMISSION')
   }
 }
 
-router.get('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
+router.get('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
   const list = await db.listParticipants(req.params.id, req.query)
   return sendSuccess(res, list)
 }))
 
-router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdmin, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
+router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
   const list = await db.listParticipants(req.params.id)
   const header = 'Nama,Email,Telepon,Jenis Tiket,Kode Tiket,Status,Check-in\n'
   const rows = list
@@ -59,7 +59,7 @@ router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdm
   return res.status(200).send(header + rows)
 }))
 
-router.post('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireEventModule('participants'), requireEventPermission('View Participants'), validateBody(participantCreateSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), validateBody(participantCreateSchema), asyncHandler(async (req, res) => {
   await assertCanMutateParticipants(req.user, req.params.id)
   const p = await db.createManualParticipant(req.params.id, req.validatedBody)
   return sendSuccess(res, p, 'Peserta manual berhasil didaftarkan.', 201)

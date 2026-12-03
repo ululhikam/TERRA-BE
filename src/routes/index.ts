@@ -23,16 +23,25 @@ const router = Router()
 
 router.get('/health', async (_req, res) => {
   const [database, supabase] = await Promise.all([checkDatabaseHealth(), checkSupabaseHealth()])
+  const isProd = env.nodeEnv === 'production'
   res.json({
     success: true,
     message: 'TERRA API v1 is healthy',
     version: '1.1.0',
-    environment: env.nodeEnv,
-    database,
-    supabase,
-    storage: getStorageConfigStatus(),
-    email: getEmailConfigStatus(),
-    payment: getPaymentConfigStatus(),
+    ...(isProd ? {} : { environment: env.nodeEnv }),
+    database: isProd
+      ? { orm: database.orm, configured: database.configured, connected: database.connected, mode: database.mode }
+      : database,
+    supabase: isProd
+      ? { configured: supabase.configured, connected: supabase.connected, mode: supabase.mode }
+      : supabase,
+    ...(isProd
+      ? {}
+      : {
+          storage: getStorageConfigStatus(),
+          email: getEmailConfigStatus(),
+          payment: getPaymentConfigStatus()
+        }),
     timestamp: new Date().toISOString()
   })
 })

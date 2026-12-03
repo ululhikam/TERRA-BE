@@ -1,5 +1,6 @@
 import * as db from '../repositories/db.js'
 import { env } from '../config/env.js'
+import { logger } from '../utils/logger.js'
 import { AppError } from '../utils/response.js'
 import {
   attachTicketQr,
@@ -125,7 +126,7 @@ export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quan
         expires_at: expiresAt.toISOString()
       }
     } catch (snapErr: any) {
-      console.warn('[Ticketing Midtrans Init Warning]', snapErr?.message || snapErr)
+      logger.warn('Midtrans checkout Snap init failed', { orderId: result.order?.id, error: snapErr?.message || String(snapErr) })
       payment = {
         ...payment,
         snap_token: null,
@@ -236,11 +237,18 @@ async function resolveTicketWithOwnerAccess(ticketId, user) {
 export async function findTicketWithQr(ticketId, user = null) {
   const tk = await resolveTicketWithOwnerAccess(ticketId, user)
   const evt = tk.event_id ? await db.getEventOrThrow(tk.event_id).catch(() => null) : null
-  return attachTicketQr(tk, evt)
+  return formatTicketForClient(tk, evt)
 }
 
 export async function getTicketQrAssets(ticketId, user = null) {
   const tk = await resolveTicketWithOwnerAccess(ticketId, user)
+  const status = String(tk.status || '').toLowerCase()
+  if (status === 'pending') {
+    throw new AppError('Tiket belum dibayar. Selesaikan pembayaran terlebih dahulu untuk mengakses QR.', 409, 'TICKET_PAYMENT_PENDING')
+  }
+  if (status === 'cancelled') {
+    throw new AppError('Tiket sudah dibatalkan sehingga aset QR dinonaktifkan.', 409, 'TICKET_CANCELLED')
+  }
   const evt = tk.event_id ? await db.getEventOrThrow(tk.event_id).catch(() => null) : null
   const [qr_data_url, qr_svg] = await Promise.all([
     generateBrandedQrDataUrl(tk.qr_payload, { width: 320, margin: 2, event: evt }),
@@ -260,8 +268,12 @@ export async function getTicketQrAssets(ticketId, user = null) {
 
 export async function buildTicketQrImageDownload({ ticketId, token, user }) {
   const tk = await db.findTicketById(ticketId)
-  if (String(tk.status || '').toLowerCase() === 'pending') {
+  const status = String(tk.status || '').toLowerCase()
+  if (status === 'pending') {
     throw new AppError('Tiket belum dibayar. Selesaikan pembayaran terlebih dahulu untuk mengunduh QR.', 409, 'TICKET_PAYMENT_PENDING')
+  }
+  if (status === 'cancelled') {
+    throw new AppError('Tiket sudah dibatalkan dan tidak berlaku.', 409, 'TICKET_CANCELLED')
   }
   const tokenValid = verifyQrDownloadToken(token, tk.id)
   if (!tokenValid) {
@@ -282,8 +294,12 @@ export async function buildTicketQrImageDownload({ ticketId, token, user }) {
 
 export async function buildTicketQrPdfDownload({ ticketId, token, user }) {
   const tk = await db.findTicketById(ticketId)
-  if (String(tk.status || '').toLowerCase() === 'pending') {
+  const status = String(tk.status || '').toLowerCase()
+  if (status === 'pending') {
     throw new AppError('Tiket belum dibayar. Selesaikan pembayaran terlebih dahulu untuk mengunduh PDF QR.', 409, 'TICKET_PAYMENT_PENDING')
+  }
+  if (status === 'cancelled') {
+    throw new AppError('Tiket sudah dibatalkan dan tidak berlaku.', 409, 'TICKET_CANCELLED')
   }
   const tokenValid = verifyQrDownloadToken(token, tk.id)
   if (!tokenValid) {

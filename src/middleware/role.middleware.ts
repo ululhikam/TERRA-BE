@@ -97,6 +97,18 @@ export function requireEventPermission(permissionKey: string): RequestHandler {
   }
 }
 
+function resolveOrgMemberRecord(org: any, user: AuthUser) {
+  if (!org || !user) return null
+  if (org.created_by === user.id) return { user_id: user.id, email: user.email, role: 'Owner', status: 'active' }
+  return (
+    (org.members || []).find(
+      (m: any) =>
+        m.status === 'active' &&
+        (m.user_id === user.id || (user.email && m.email?.toLowerCase() === user.email.toLowerCase()))
+    ) || null
+  )
+}
+
 export function requireOrgMembership(req: Request, _res: Response, next: NextFunction) {
   ;(async () => {
     if (!req.user) return next(new AppError('Autentikasi diperlukan.', 401, 'UNAUTHORIZED'))
@@ -107,11 +119,11 @@ export function requireOrgMembership(req: Request, _res: Response, next: NextFun
       return next(new AppError('ID organisasi tidak ditemukan.', 400, 'ORG_ID_REQUIRED'))
     }
 
-    const { allowed, member }: any = await db.isOrgMember(orgId, req.user)
+    const { org, allowed, member }: any = await db.isOrgMember(orgId, req.user)
     if (!allowed) {
       return next(new AppError('Akses ditolak: Anda bukan anggota organisasi ini.', 403, 'ORG_FORBIDDEN'))
     }
-    req.orgMember = member || null
+    req.orgMember = member || resolveOrgMemberRecord(org, req.user)
     next()
   })().catch(next)
 }
@@ -127,11 +139,12 @@ export function requireOrgRole(...allowedOrgRoles: string[]): RequestHandler {
         return next(new AppError('ID organisasi tidak ditemukan.', 400, 'ORG_ID_REQUIRED'))
       }
 
-      const { allowed, member }: any = await db.isOrgMember(orgId, req.user)
+      const { org, allowed, member }: any = await db.isOrgMember(orgId, req.user)
       if (!allowed) {
         return next(new AppError('Akses ditolak: Anda bukan anggota organisasi ini.', 403, 'ORG_FORBIDDEN'))
       }
-      if (allowedOrgRoles.length && !allowedOrgRoles.includes(member?.role)) {
+      const resolvedMember = member || resolveOrgMemberRecord(org, req.user)
+      if (allowedOrgRoles.length && !allowedOrgRoles.includes(resolvedMember?.role)) {
         return next(
           new AppError(
             `Akses ditolak: Operasi ini hanya diizinkan untuk peran ${allowedOrgRoles.join(' / ')}.`,
@@ -140,7 +153,7 @@ export function requireOrgRole(...allowedOrgRoles: string[]): RequestHandler {
           )
         )
       }
-      req.orgMember = member || null
+      req.orgMember = resolvedMember
       next()
     } catch (err) {
       next(err)

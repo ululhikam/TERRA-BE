@@ -10,9 +10,12 @@ import {
 import { requireEventModule } from '../middleware/module.middleware.js'
 import { validateBody } from '../middleware/validate.middleware.js'
 import {
+  budgetSchema,
+  documentCreateSchema,
   financeRecordSchema,
   sponsorSchema,
   surveyCreateSchema,
+  surveyResponseSchema,
   vendorSchema
 } from '../validators/schemas.js'
 import {
@@ -31,26 +34,24 @@ router.use('/vendors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscr
 router.use('/sponsors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 
 // ---------------- FINANCE (With Automated Paid Ticket Revenue) ----------------
-router.get('/events/:id/finance/summary', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
+router.get('/events/:id/finance/summary', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.getFinanceSummary(req.params.id))
 }))
 
-router.get('/events/:id/finance/budgets', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
+router.get('/events/:id/finance/budgets', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.getBudget(req.params.id))
 }))
 
-router.post('/events/:id/finance/budgets', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
-  const amount = Number(req.body?.amount || 0)
-  if (amount < 0) throw new AppError('Budget tidak boleh negatif.', 422, 'INVALID_BUDGET')
-  const budget = await db.setBudget(req.params.id, amount)
+router.post('/events/:id/finance/budgets', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), validateBody(budgetSchema), asyncHandler(async (req, res) => {
+  const budget = await db.setBudget(req.params.id, req.validatedBody.amount)
   return sendSuccess(res, budget, 'Anggaran event diperbarui.', 201)
 }))
 
-router.get('/events/:id/finance/incomes', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
+router.get('/events/:id/finance/incomes', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listIncomes(req.params.id))
 }))
 
-router.post('/events/:id/finance/incomes', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), validateBody(financeRecordSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/finance/incomes', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), validateBody(financeRecordSchema), asyncHandler(async (req, res) => {
   const item = await db.createIncome(req.params.id, req.validatedBody, req.user.id)
   return sendSuccess(res, item, 'Pemasukan dicatat.', 201)
 }))
@@ -86,11 +87,11 @@ router.delete(
   })
 )
 
-router.get('/events/:id/finance/expenses', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
+router.get('/events/:id/finance/expenses', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listExpenses(req.params.id))
 }))
 
-router.post('/events/:id/finance/expenses', requireAuth, requireOrganizerOrAdmin, requireEventModule('finance'), requireEventPermission('View Finance'), validateBody(financeRecordSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/finance/expenses', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('finance'), requireEventPermission('View Finance'), validateBody(financeRecordSchema), asyncHandler(async (req, res) => {
   const item = await db.createExpense(req.params.id, req.validatedBody, req.user.id)
   return sendSuccess(res, item, 'Pengeluaran dicatat.', 201)
 }))
@@ -127,11 +128,11 @@ router.delete(
 )
 
 // ---------------- VENDORS ----------------
-router.get('/events/:id/vendors', requireAuth, requireOrganizerOrAdmin, requireEventModule('vendors'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/vendors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('vendors'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listVendors(req.params.id))
 }))
 
-router.post('/events/:id/vendors', requireAuth, requireOrganizerOrAdmin, requireEventModule('vendors'), requireEventPermission('Edit Event'), validateBody(vendorSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/vendors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('vendors'), requireEventPermission('Edit Event'), validateBody(vendorSchema), asyncHandler(async (req, res) => {
   const v = await db.createVendor(req.params.id, req.validatedBody)
   return sendSuccess(res, v, 'Vendor ditambahkan.', 201)
 }))
@@ -167,11 +168,11 @@ router.delete(
 )
 
 // ---------------- SPONSORS ----------------
-router.get('/events/:id/sponsors', requireAuth, requireOrganizerOrAdmin, requireEventModule('sponsors'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/sponsors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('sponsors'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listSponsors(req.params.id))
 }))
 
-router.post('/events/:id/sponsors', requireAuth, requireOrganizerOrAdmin, requireEventModule('sponsors'), requireEventPermission('Edit Event'), validateBody(sponsorSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/sponsors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('sponsors'), requireEventPermission('Edit Event'), validateBody(sponsorSchema), asyncHandler(async (req, res) => {
   const s = await db.createSponsor(req.params.id, req.validatedBody)
   return sendSuccess(res, s, 'Sponsor ditambahkan.', 201)
 }))
@@ -207,7 +208,7 @@ router.delete(
 )
 
 // ---------------- DOCUMENTS ----------------
-router.get('/events/:id/documents', requireAuth, requireOrganizerOrAdmin, requireEventModule('documents'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/documents', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('documents'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listDocuments(req.params.id))
 }))
 
@@ -215,12 +216,18 @@ router.post(
   '/events/:id/documents',
   requireAuth,
   requireOrganizerOrAdmin,
+  requireActiveSubscription,
   requireEventModule('documents'),
   requireEventPermission('Edit Event'),
   uploadSingleFile.single('file'),
+  validateBody(documentCreateSchema),
   asyncHandler(async (req, res) => {
-    let payload = { ...(req.body || {}) }
+    if (!req.file && req.body?.file_path !== undefined) {
+      throw new AppError('Path dokumen tidak boleh ditentukan oleh klien.', 400, 'INVALID_DOCUMENT_PATH')
+    }
 
+    let fileType: string | undefined
+    let filePath: string | undefined
     if (req.file) {
       const uploaded = await uploadBufferToStorage({
         buffer: req.file.buffer,
@@ -230,19 +237,38 @@ router.post(
         bucketType: 'documents',
         ownerId: req.user.id
       })
-      payload.file_name = payload.file_name || req.file.originalname
-      payload.file_type = req.file.mimetype
-      payload.file_path = uploaded.path
+      fileType = uploaded.mime_type || req.file.mimetype
+      filePath = uploaded.path
     }
 
-    const doc = await db.createDocument(req.params.id, payload, req.user.id)
+    const doc = await db.createDocument(
+      req.params.id,
+      {
+        file_name: req.validatedBody.file_name || req.file?.originalname,
+        ...(fileType ? { file_type: fileType } : {}),
+        ...(filePath ? { file_path: filePath } : {}),
+        category: req.validatedBody.category,
+        description: req.validatedBody.description,
+        visibility: req.validatedBody.visibility
+      },
+      req.user.id
+    )
     return sendSuccess(res, doc, 'Dokumen diunggah ke Supabase Storage.', 201)
   })
 )
 
 router.get('/documents/:id/download', requireAuth, asyncHandler(async (req, res) => {
   const doc = await db.findDocument(req.params.id)
+  if (!doc.file_path || !String(doc.file_path).startsWith(`events/${doc.event_id}/`)) {
+    throw new AppError('Path dokumen tidak valid untuk event ini.', 403, 'FORBIDDEN_DOCUMENT_PATH')
+  }
+  if (!(await db.isModuleEnabled(doc.event_id, 'documents'))) {
+    throw new AppError('Modul dokumen sedang tidak aktif pada event ini.', 403, 'MODULE_DISABLED')
+  }
   if (doc.visibility !== 'public' && req.user.role !== 'admin') {
+    if (req.user.role !== 'organizer') {
+      throw new AppError('Anda tidak memiliki izin mengunduh dokumen internal event ini.', 403, 'FORBIDDEN_PERMISSION')
+    }
     const perms = await db.getUserEventPermissions(req.user, doc.event_id)
     if (!perms.includes('View Event')) {
       throw new AppError('Anda tidak memiliki izin mengunduh dokumen internal event ini.', 403, 'FORBIDDEN_PERMISSION')
@@ -260,6 +286,7 @@ router.delete(
   '/documents/:id',
   requireAuth,
   requireOrganizerOrAdmin,
+  requireActiveSubscription,
   requireResourceEventAccess({
     resolveEventId: db.findDocumentEventId,
     moduleKey: 'documents',
@@ -267,30 +294,31 @@ router.delete(
   }),
   asyncHandler(async (req, res) => {
     const doc = await db.findDocument(req.params.id).catch(() => null)
-    if (doc?.file_path) {
+    const deleted = await db.deleteDocument(req.params.id)
+    if (doc?.file_path && String(doc.file_path).startsWith(`events/${doc.event_id}/`)) {
       await deleteStorageObject(doc.file_path, env.supabaseDocsBucket)
     }
-    return sendSuccess(res, await db.deleteDocument(req.params.id), 'Dokumen dihapus.')
+    return sendSuccess(res, deleted, 'Dokumen dihapus.')
   })
 )
 
 // ---------------- SURVEYS & FEEDBACK ----------------
-router.get('/events/:id/surveys', requireAuth, requireOrganizerOrAdmin, requireEventModule('feedback'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/surveys', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('feedback'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listSurveys(req.params.id))
 }))
 
-router.post('/events/:id/surveys', requireAuth, requireOrganizerOrAdmin, requireEventModule('feedback'), requireEventPermission('Edit Event'), validateBody(surveyCreateSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/surveys', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('feedback'), requireEventPermission('Edit Event'), validateBody(surveyCreateSchema), asyncHandler(async (req, res) => {
   const srv = await db.createSurvey(req.params.id, req.validatedBody)
   return sendSuccess(res, srv, 'Survey dibuat.', 201)
 }))
 
-router.post('/surveys/:id/responses', requireAuth, asyncHandler(async (req, res) => {
-  const resp = await db.submitSurveyResponse(req.params.id, req.user.id, req.body?.answers || {})
+router.post('/surveys/:id/responses', requireAuth, validateBody(surveyResponseSchema), asyncHandler(async (req, res) => {
+  const resp = await db.submitSurveyResponse(req.params.id, req.user.id, req.validatedBody.answers)
   return sendSuccess(res, resp, 'Terima kasih atas feedback Anda.', 201)
 }))
 
 // ---------------- DEEP ANALYTICS & REPORTS ----------------
-router.get('/events/:id/reports', requireAuth, requireOrganizerOrAdmin, requireEventModule('reports'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/reports', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('reports'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.getEventReports(req.params.id))
 }))
 

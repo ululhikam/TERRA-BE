@@ -27,11 +27,11 @@ async function assertTimelineOrTasksModule(eventId) {
 }
 
 // Schedules
-router.get('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireEventModule('timeline'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('timeline'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listSchedules(req.params.id))
 }))
 
-router.post('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireEventModule('timeline'), requireEventPermission('Manage Timeline'), validateBody(scheduleSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('timeline'), requireEventPermission('Manage Timeline'), validateBody(scheduleSchema), asyncHandler(async (req, res) => {
   const item = await db.createSchedule(req.params.id, req.validatedBody)
   return sendSuccess(res, item, 'Jadwal ditambahkan.', 201)
 }))
@@ -67,7 +67,7 @@ router.delete(
 )
 
 // Hierarchical Timeline & Kanban Tasks (parent_id & is_group supported)
-router.get('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   await assertTimelineOrTasksModule(req.params.id)
   if (req.user.role !== 'admin') {
     const ent = await pricingDb.ensureEventEntitlement(req.params.id)
@@ -79,7 +79,7 @@ router.get('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireEve
   return sendSuccess(res, await db.listTasks(req.params.id))
 }))
 
-router.post('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Manage Timeline'), validateBody(taskSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Timeline'), validateBody(taskSchema), asyncHandler(async (req, res) => {
   await assertTimelineOrTasksModule(req.params.id)
   if (req.user.role !== 'admin') {
     await pricingDb.assertEventModuleAllowedByPlan(req.params.id, 'tasks')
@@ -128,6 +128,7 @@ router.post(
   }),
   validateBody(taskCommentSchema),
   asyncHandler(async (req, res) => {
+    await assertTimelineOrTasksModule(req.resolvedEventId)
     const comment = await db.addTaskComment(req.params.id, req.user, req.validatedBody.content)
     return sendSuccess(res, comment, 'Komentar ditambahkan.', 201)
   })

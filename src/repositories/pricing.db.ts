@@ -536,10 +536,16 @@ export async function submitTransactionProof(txId, user, { payment_proof_url, pa
   return updated
 }
 
+const TERMINAL_BILLING_STATUSES = ['Refunded', 'Rejected', 'Cancelled']
+
 async function verifyBillingTransactionInternal(txId, adminUser, { status, admin_notes }) {
   const tx = store.billingTransactions.find((t) => t.id === txId)
   if (!tx) throw new AppError('Transaksi billing tidak ditemukan.', 404, 'TX_NOT_FOUND')
-  if (tx.status === 'Paid' && status === 'Paid') return tx
+  const prevStatus = tx.status
+  if (prevStatus === status) return tx
+  if (TERMINAL_BILLING_STATUSES.includes(prevStatus)) {
+    throw new AppError('Transaksi billing sudah final dan tidak dapat diaktifkan kembali.', 409, 'BILLING_TERMINAL_STATE')
+  }
 
   tx.status = status
   tx.admin_notes = admin_notes || null
@@ -552,7 +558,9 @@ async function verifyBillingTransactionInternal(txId, adminUser, { status, admin
     await dbMod.activateOrganizerMonthlySubscription(tx.organizer_id, SUBSCRIPTION_DURATION_DAYS)
     if (tx.promo_code) {
       const p = store.promoCodes.find((x) => x.code.toUpperCase() === tx.promo_code.toUpperCase())
-      if (p) p.used_count = Number(p.used_count || 0) + 1
+      if (p && (p.max_redemptions == null || Number(p.used_count || 0) < Number(p.max_redemptions))) {
+        p.used_count = Number(p.used_count || 0) + 1
+      }
     }
     if (tx.target_type === 'bundle' && tx.bundle_id) {
       const snap = tx.plan_snapshot || {}
@@ -590,6 +598,31 @@ async function verifyBillingTransactionInternal(txId, adminUser, { status, admin
         details: { invoice_number: tx.invoice_number }
       })
     }
+  } else if (status === 'Refunded' && prevStatus === 'Paid') {
+    const orgAccount = store.users.find((u) => u.id === tx.organizer_id && u.role === 'organizer')
+    if (orgAccount && orgAccount.subscription_expires_at) {
+      const nextMs = new Date(orgAccount.subscription_expires_at).getTime() - SUBSCRIPTION_DURATION_DAYS * 24 * 60 * 60 * 1000
+      orgAccount.subscription_expires_at = new Date(Math.max(0, nextMs)).toISOString()
+      if (nextMs <= Date.now()) {
+        orgAccount.subscription_status = 'expired'
+      }
+    }
+    if (tx.promo_code) {
+      const p = store.promoCodes.find((x) => x.code.toUpperCase() === tx.promo_code.toUpperCase())
+      if (p && Number(p.used_count || 0) > 0) p.used_count = Number(p.used_count) - 1
+    }
+    if (tx.target_type === 'bundle') {
+      store.bundleCredits = store.bundleCredits.filter((c) => c.transaction_id !== tx.id)
+    }
+    await recordBillingAudit({
+      organization_id: tx.organization_id,
+      event_id: tx.event_id,
+      actor_id: adminUser.id,
+      actor_role: adminUser.role,
+      action: 'BILLING_REFUNDED',
+      to_plan: tx.plan_code,
+      details: { invoice_number: tx.invoice_number, admin_notes }
+    })
   }
 
   await recordBillingAudit({
@@ -606,7 +639,7 @@ async function verifyBillingTransactionInternal(txId, adminUser, { status, admin
 }
 
 export async function adminVerifyBillingTransaction(txId, adminUser, { status, admin_notes }) {
-  if (!['Paid', 'Rejected', 'Expired', 'Refunded'].includes(status)) {
+  if (!['Paid', 'Rejected', 'Expired', 'Refunded', 'Cancelled'].includes(status)) {
     throw new AppError('Status verifikasi transaksi tidak valid.', 400, 'INVALID_STATUS')
   }
   if (!usePrisma()) {
@@ -614,9 +647,21 @@ export async function adminVerifyBillingTransaction(txId, adminUser, { status, a
   }
 
   return runTransaction(async (txClient) => {
-    const existing = await txClient.billingTransaction.findUnique({ where: { id: txId } })
+    const lockedRows: any[] = await txClient.$queryRaw`
+      SELECT id, status, organizer_id, promo_code, target_type, bundle_id, event_id, organization_id,
+             plan_code, plan_name, final_amount_idr, invoice_number, plan_snapshot
+      FROM billing_transactions
+      WHERE id = ${txId}
+      FOR UPDATE
+    `
+    const existing = lockedRows[0]
     if (!existing) throw new AppError('Transaksi billing tidak ditemukan.', 404, 'TX_NOT_FOUND')
-    if (existing.status === 'Paid' && status === 'Paid') return existing
+    if (existing.status === status) {
+      return txClient.billingTransaction.findUnique({ where: { id: txId } })
+    }
+    if (TERMINAL_BILLING_STATUSES.includes(existing.status)) {
+      throw new AppError('Transaksi billing sudah final dan tidak dapat diaktifkan kembali.', 409, 'BILLING_TERMINAL_STATE')
+    }
 
     const updated = await txClient.billingTransaction.update({
       where: { id: txId },
@@ -629,7 +674,13 @@ export async function adminVerifyBillingTransaction(txId, adminUser, { status, a
     })
 
     if (status === 'Paid') {
-      const orgAccount = await txClient.organizer.findUnique({ where: { id: updated.organizer_id } })
+      const orgRows: any[] = await txClient.$queryRaw`
+        SELECT id, subscription_expires_at
+        FROM organizers
+        WHERE id = ${updated.organizer_id}
+        FOR UPDATE
+      `
+      const orgAccount = orgRows[0]
       if (orgAccount) {
         const baseMs =
           orgAccount.subscription_expires_at && new Date(orgAccount.subscription_expires_at).getTime() > Date.now()
@@ -646,16 +697,16 @@ export async function adminVerifyBillingTransaction(txId, adminUser, { status, a
       }
 
       if (updated.promo_code) {
-        await txClient.promoCode
-          .updateMany({
-            where: { code: updated.promo_code },
-            data: { used_count: { increment: 1 } }
-          })
-          .catch(() => {})
+        await txClient.$executeRaw`
+          UPDATE promo_codes
+          SET used_count = used_count + 1
+          WHERE code = ${updated.promo_code}
+            AND (max_redemptions IS NULL OR used_count < max_redemptions)
+        `.catch(() => {})
       }
 
       if (updated.target_type === 'bundle' && updated.bundle_id) {
-        const snap = updated.plan_snapshot || {}
+        const snap = (updated.plan_snapshot as Record<string, any>) || {}
         const quota = Number(snap.event_quota || 3)
         await txClient.organizationBundleCredit.create({
           data: {
@@ -720,6 +771,48 @@ export async function adminVerifyBillingTransaction(txId, adminUser, { status, a
           reference_id: updated.event_id || updated.id
         }
       })
+    } else if (status === 'Refunded' && existing.status === 'Paid') {
+      const orgRows: any[] = await txClient.$queryRaw`
+        SELECT id, subscription_expires_at
+        FROM organizers
+        WHERE id = ${updated.organizer_id}
+        FOR UPDATE
+      `
+      const orgAccount = orgRows[0]
+      if (orgAccount && orgAccount.subscription_expires_at) {
+        const nextMs = new Date(orgAccount.subscription_expires_at).getTime() - SUBSCRIPTION_DURATION_DAYS * 24 * 60 * 60 * 1000
+        await txClient.organizer.update({
+          where: { id: orgAccount.id },
+          data: {
+            subscription_expires_at: new Date(Math.max(0, nextMs)),
+            ...(nextMs <= Date.now() ? { subscription_status: 'expired' } : {})
+          }
+        })
+      }
+      if (updated.promo_code) {
+        await txClient.$executeRaw`
+          UPDATE promo_codes
+          SET used_count = GREATEST(0, used_count - 1)
+          WHERE code = ${updated.promo_code}
+        `.catch(() => {})
+      }
+      if (updated.target_type === 'bundle') {
+        await txClient.organizationBundleCredit.deleteMany({
+          where: { transaction_id: updated.id }
+        })
+      }
+      await recordBillingAudit(
+        {
+          organization_id: updated.organization_id,
+          event_id: updated.event_id,
+          actor_id: adminUser.id,
+          actor_role: 'admin',
+          action: 'BILLING_REFUNDED',
+          to_plan: updated.plan_code,
+          details: { invoice_number: updated.invoice_number, admin_notes }
+        },
+        txClient
+      )
     }
 
     await recordBillingAudit(
@@ -1126,15 +1219,19 @@ export async function adminCreatePromo(payload) {
 
 export async function findBillingTransactionByIdOrInvoice(identifier: string) {
   const raw = Array.isArray(identifier) ? identifier[identifier.length - 1] : identifier
-  const clean =
-    String(raw || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .pop() || ''
+  const clean = String(raw || '').trim()
   if (!clean) throw new AppError('Transaksi billing tidak ditemukan.', 404, 'TX_NOT_FOUND')
   const baseRef = clean.replace(/-R[A-Z0-9]+$/i, '')
   if (!usePrisma()) {
+    const attempt =
+      store.paymentAttempts.find((a) => a.gateway_order_id === clean && a.local_type === 'billing') ||
+      (baseRef !== clean
+        ? store.paymentAttempts.find((a) => a.gateway_order_id === baseRef && a.local_type === 'billing')
+        : null)
+    if (attempt) {
+      const byAttempt = store.billingTransactions.find((t) => t.id === attempt.local_id)
+      if (byAttempt) return byAttempt
+    }
     const tx = store.billingTransactions.find(
       (t) =>
         t.id === clean ||
@@ -1145,7 +1242,27 @@ export async function findBillingTransactionByIdOrInvoice(identifier: string) {
     if (!tx) throw new AppError('Transaksi billing tidak ditemukan.', 404, 'TX_NOT_FOUND')
     return tx
   }
-  const orFilters: any[] = [{ id: clean }, { invoice_number: clean }]
+
+  const attemptIds = baseRef && baseRef !== clean ? [clean, baseRef] : [clean]
+  for (const gatewayOrderId of attemptIds) {
+    const attempt = await prisma.paymentAttempt.findUnique({ where: { gateway_order_id: gatewayOrderId } })
+    if (attempt?.local_type === 'billing') {
+      const byAttempt = await prisma.billingTransaction.findUnique({
+        where: { id: attempt.local_id },
+        include: {
+          organization: { select: { id: true, name: true, email: true, phone: true } },
+          event: { select: { id: true, title: true } }
+        }
+      })
+      if (byAttempt) return byAttempt
+    }
+  }
+
+  const orFilters: any[] = [
+    { id: clean },
+    { invoice_number: clean },
+    { payment_metadata: { path: ['midtrans_order_id'], equals: clean } }
+  ]
   if (baseRef && baseRef !== clean) {
     orFilters.push({ invoice_number: baseRef })
   }
@@ -1209,6 +1326,9 @@ export async function settleOrUpdateBillingFromGateway(
   gatewayPayload: Record<string, any> = {}
 ) {
   const existing = await findBillingTransactionByIdOrInvoice(txId)
+  if (TERMINAL_BILLING_STATUSES.includes(existing.status)) {
+    return { alreadySettled: false, transaction: existing }
+  }
 
   if (normalizedState === 'settled') {
     if (existing.status === 'Paid') {
@@ -1257,6 +1377,18 @@ export async function settleOrUpdateBillingFromGateway(
       }
     )
     return { alreadySettled: false, transaction: expired }
+  }
+
+  if (normalizedState === 'denied' || normalizedState === 'failed') {
+    const rejected = await adminVerifyBillingTransaction(
+      existing.id,
+      { id: 'midtrans-gateway', role: 'admin' },
+      {
+        status: 'Rejected',
+        admin_notes: `Pembayaran Midtrans ${normalizedState} (${gatewayPayload.transaction_id || existing.invoice_number})`
+      }
+    )
+    return { alreadySettled: false, transaction: rejected }
   }
 
   const updated = await updateBillingPaymentSession(existing.id, {

@@ -12,7 +12,11 @@ import { sendSuccess, AppError, asyncHandler } from '../utils/response.js'
 const router = Router()
 
 router.get('/media/status', (_req, res) => {
-  return sendSuccess(res, getStorageConfigStatus())
+  const status = getStorageConfigStatus()
+  if (env.nodeEnv === 'production') {
+    return sendSuccess(res, { configured: status.configured })
+  }
+  return sendSuccess(res, status)
 })
 
 router.post(
@@ -24,16 +28,25 @@ router.post(
       throw new AppError('Pilih file terlebih dahulu (field: file).', 400, 'FILE_REQUIRED')
     }
 
-    const folder = req.body?.folder || req.query?.folder || 'general'
-    const bucketType =
+    const requestedBucketType =
       (req.body?.bucket_type || req.query?.bucket_type) === 'documents' ? 'documents' : 'media'
+    if (requestedBucketType === 'documents' && req.user?.role === 'customer') {
+      throw new AppError('Customer tidak diizinkan mengunggah ke bucket dokumen internal.', 403, 'FORBIDDEN_BUCKET')
+    }
+
+    const rawFolder = String(req.body?.folder || req.query?.folder || 'general').trim()
+    if (rawFolder.includes('..') || rawFolder.includes('\\')) {
+      throw new AppError('Path folder tidak valid.', 400, 'INVALID_FOLDER')
+    }
+    const allowedFolder =
+      req.user?.role === 'customer' ? `profiles/${req.user.id}` : rawFolder || 'general'
 
     const uploaded = await uploadBufferToStorage({
       buffer: req.file.buffer,
       originalName: req.file.originalname,
       mimeType: req.file.mimetype,
-      folder,
-      bucketType,
+      folder: allowedFolder,
+      bucketType: requestedBucketType,
       ownerId: req.user?.id || 'shared'
     })
 
@@ -50,13 +63,20 @@ router.delete(
     if (!filePath) {
       throw new AppError('Parameter path wajib diisi.', 400, 'PATH_REQUIRED')
     }
+    if (filePath.includes('..') || filePath.includes('\\') || filePath.startsWith('/')) {
+      throw new AppError('Path file tidak valid.', 400, 'INVALID_PATH')
+    }
     const allowedBuckets = [env.supabaseMediaBucket, env.supabaseDocsBucket]
     if (!allowedBuckets.includes(bucket)) {
       throw new AppError('Bucket storage tidak diizinkan.', 403, 'FORBIDDEN_BUCKET')
     }
     if (req.user?.role !== 'admin') {
-      const segments = filePath.split('/')
-      const isOwnerSegment = segments.includes(String(req.user?.id || ''))
+      if (bucket === env.supabaseDocsBucket) {
+        throw new AppError('Gunakan endpoint /documents/:id untuk menghapus dokumen event.', 403, 'FORBIDDEN_BUCKET')
+      }
+      const segments = filePath.split('/').filter(Boolean).map((s) => s.toLowerCase())
+      const userIdLower = String(req.user?.id || '').toLowerCase()
+      const isOwnerSegment = Boolean(userIdLower) && segments.includes(userIdLower)
       if (!isOwnerSegment) {
         throw new AppError('Akses ditolak: Anda hanya dapat menghapus file milik Anda sendiri.', 403, 'FORBIDDEN_MEDIA_DELETE')
       }

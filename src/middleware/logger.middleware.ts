@@ -3,19 +3,21 @@ import type { Request, Response, NextFunction } from 'express'
 import { logger } from '../utils/logger.js'
 
 export function requestLogger(req: Request, res: Response, next: NextFunction) {
-  const requestId = req.headers['x-request-id'] || crypto.randomUUID()
+  const rawReqId = String(req.headers['x-request-id'] || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+  const requestId = rawReqId || crypto.randomUUID()
   const startedAt = process.hrtime.bigint()
 
-  req.id = String(requestId)
+  req.id = requestId
   res.locals.requestId = req.id
   res.setHeader('X-Request-Id', req.id)
 
   res.on('finish', () => {
     const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000
+    const safePath = String(req.originalUrl || req.url || '').split('?')[0]
     const meta = {
       requestId: req.id,
       method: req.method,
-      path: req.originalUrl,
+      path: safePath,
       statusCode: res.statusCode,
       durationMs: Number(durationMs.toFixed(2)),
       userId: req.user?.id || null,

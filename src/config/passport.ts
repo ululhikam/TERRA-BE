@@ -18,12 +18,21 @@ export function resolveOAuthFrontendOrigin(candidate?: unknown): string {
   ].filter(Boolean)
   if (!candidate) return env.frontendUrl
   const cleaned = String(candidate).trim().replace(/\/+$/, '')
-  if (allowed.includes(cleaned)) return cleaned
-  if (cleaned.startsWith('http://localhost:') || cleaned.startsWith('http://127.0.0.1:')) {
-    return cleaned
+  let parsed: URL
+  try {
+    parsed = new URL(cleaned)
+  } catch {
+    return env.frontendUrl
   }
-  if (/^https:\/\/([a-z0-9-]+\.)?concern\.web\.id$/i.test(cleaned)) {
-    return cleaned
+  if (parsed.username || parsed.password) return env.frontendUrl
+  const origin = parsed.origin
+  if (allowed.includes(origin)) return origin
+  const isProd = env.nodeEnv === 'production' || Boolean(process.env.VERCEL)
+  if (!isProd && parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+    return origin
+  }
+  if (parsed.protocol === 'https:' && /^([a-z0-9-]+\.)?concern\.web\.id$/i.test(parsed.hostname)) {
+    return origin
   }
   return env.frontendUrl
 }
@@ -33,8 +42,18 @@ export function encodeOAuthState(obj: {
   next?: string
   role?: string
   organization_name?: string
+  nonce?: string
 }): string {
-  return Buffer.from(JSON.stringify(obj)).toString('base64url')
+  const payload = {
+    ...obj,
+    exp: Math.floor(Date.now() / 1000) + 15 * 60
+  }
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
+  const sig = crypto
+    .createHmac('sha256', env.oauthJwtSecret)
+    .update(encoded)
+    .digest('base64url')
+  return `${encoded}.${sig}`
 }
 
 export function decodeOAuthState(stateStr?: unknown): {
@@ -42,12 +61,35 @@ export function decodeOAuthState(stateStr?: unknown): {
   next: string
   role: 'customer' | 'organizer'
   organization_name: string
+  nonce: string
+  valid: boolean
 } {
+  const fallback = {
+    origin: env.frontendUrl,
+    next: '/events',
+    role: 'customer' as const,
+    organization_name: '',
+    nonce: '',
+    valid: false
+  }
   try {
-    if (!stateStr) {
-      return { origin: env.frontendUrl, next: '/events', role: 'customer', organization_name: '' }
+    if (!stateStr) return fallback
+    const parts = String(stateStr).split('.')
+    if (parts.length !== 2) return fallback
+    const [encoded, sig] = parts
+    const expectedSig = crypto
+      .createHmac('sha256', env.oauthJwtSecret)
+      .update(encoded)
+      .digest('base64url')
+    const sigBuf = Buffer.from(sig)
+    const expectedBuf = Buffer.from(expectedSig)
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return fallback
     }
-    const parsed = JSON.parse(Buffer.from(String(stateStr), 'base64url').toString('utf8'))
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+    if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return fallback
+    }
     const role = parsed.role === 'organizer' ? 'organizer' : 'customer'
     const defaultNext = role === 'organizer' ? '/dashboard/billing' : '/events'
     return {
@@ -57,10 +99,12 @@ export function decodeOAuthState(stateStr?: unknown): {
           ? parsed.next
           : defaultNext,
       role,
-      organization_name: typeof parsed.organization_name === 'string' ? parsed.organization_name.trim() : ''
+      organization_name: typeof parsed.organization_name === 'string' ? parsed.organization_name.trim() : '',
+      nonce: typeof parsed.nonce === 'string' ? parsed.nonce : '',
+      valid: true
     }
   } catch {
-    return { origin: env.frontendUrl, next: '/events', role: 'customer', organization_name: '' }
+    return fallback
   }
 }
 
@@ -71,7 +115,7 @@ export function signOAuthToken(user: any): string {
     full_name: user.full_name,
     role: user.role || 'customer',
     avatar_url: user.avatar_url || '',
-    provider: 'google',
+    provider: user.provider || 'google',
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7 // 7 days
   }
@@ -99,7 +143,7 @@ export function verifyOAuthToken(token: string): any | null {
   }
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+    if (typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) {
       return null
     }
     return payload
@@ -120,21 +164,31 @@ if (isGoogleOAuthEnabled) {
       async (req, _accessToken, _refreshToken, profile, done) => {
         try {
           const email = profile.emails?.[0]?.value
-          if (!email) {
+          const emailVerified = profile.emails?.[0]?.verified !== false && (profile as any)._json?.email_verified !== false
+          if (!email || !emailVerified) {
             return done(new Error('Akun Google tidak memiliki alamat email terverifikasi.'))
           }
 
           const state = decodeOAuthState(req.query?.state)
           const targetRole = state.role === 'organizer' ? 'organizer' : 'customer'
           const existing = await db.findUserByEmail(email, targetRole)
+          if (existing?.is_suspended) {
+            return done(new Error('Akun Anda sedang ditangguhkan oleh Administrator.'))
+          }
+
+          if (existing && existing.email_verified === false) {
+            await db.resetUserPassword(existing.id, null, targetRole).catch(() => {})
+          }
+
           const avatar = profile.photos?.[0]?.value || ''
           const fullName = profile.displayName || email.split('@')[0]
 
           const user = await db.upsertUser({
             id: existing?.id || `usr-google-${targetRole}-${profile.id}`,
             full_name: existing?.full_name || fullName,
-            email,
+            email: email.trim().toLowerCase(),
             avatar_url: existing?.avatar_url || avatar,
+            ...(existing && existing.email_verified === false ? { password_hash: null } : {}),
             role: targetRole,
             provider: 'google',
             email_verified: true,

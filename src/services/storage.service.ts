@@ -3,6 +3,7 @@ import path from 'node:path'
 import multer from 'multer'
 import { env } from '../config/env.js'
 import { isSupabaseEnabled, supabaseAdmin } from '../config/supabase.js'
+import { logger } from '../utils/logger.js'
 import { AppError } from '../utils/response.js'
 
 const ensuredBuckets = new Set<string>()
@@ -62,15 +63,66 @@ export async function ensureStorageBucket(bucketName: string, isPublic = true): 
       throw new AppError(`Gagal membuat bucket ${bucketName}: ${createErr.message}`, 500, 'STORAGE_ERROR')
     }
   } else if (Boolean(existing.public) !== Boolean(isPublic)) {
-    await supabaseAdmin.storage.updateBucket(bucketName, { public: isPublic }).catch(() => {})
+    await supabaseAdmin.storage.updateBucket(bucketName, { public: isPublic }).catch((err) => {
+      logger.warn('Failed updating storage bucket visibility', { bucketName, error: err?.message })
+    })
   }
 
   ensuredBuckets.add(bucketName)
   return true
 }
 
-function sanitizeFileName(originalName = 'file'): string {
-  const ext = path.extname(originalName).toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin'
+const MIME_EXT_MAP: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx'
+}
+
+function assertBufferMatchesMime(buffer: Buffer, mimeType: string) {
+  const mime = String(mimeType || '').toLowerCase()
+  const hex4 = buffer.subarray(0, 4).toString('hex')
+  if (mime === 'image/png' && !hex4.startsWith('89504e47')) {
+    throw new AppError('Konten file tidak cocok dengan format PNG.', 415, 'INVALID_FILE_SIGNATURE')
+  }
+  if ((mime === 'image/jpeg' || mime === 'image/jpg') && !hex4.startsWith('ffd8ff')) {
+    throw new AppError('Konten file tidak cocok dengan format JPEG.', 415, 'INVALID_FILE_SIGNATURE')
+  }
+  if (mime === 'image/gif' && !['47494638'].includes(hex4)) {
+    throw new AppError('Konten file tidak cocok dengan format GIF.', 415, 'INVALID_FILE_SIGNATURE')
+  }
+  if (mime === 'image/webp') {
+    const riff = buffer.subarray(0, 4).toString('ascii')
+    const webp = buffer.subarray(8, 12).toString('ascii')
+    if (riff !== 'RIFF' || webp !== 'WEBP') {
+      throw new AppError('Konten file tidak cocok dengan format WEBP.', 415, 'INVALID_FILE_SIGNATURE')
+    }
+  }
+  if (mime === 'application/pdf' && buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw new AppError('Konten file tidak cocok dengan format PDF.', 415, 'INVALID_FILE_SIGNATURE')
+  }
+  if (
+    (mime.includes('officedocument') || mime.includes('openxmlformats')) &&
+    !hex4.startsWith('504b0304')
+  ) {
+    throw new AppError('Konten dokumen Office tidak valid.', 415, 'INVALID_FILE_SIGNATURE')
+  }
+}
+
+function sanitizeFileName(originalName = 'file', mimeType = ''): string {
+  const verifiedExt = MIME_EXT_MAP[String(mimeType || '').toLowerCase()]
+  const rawExt = path.extname(originalName).toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin'
+  const ext = verifiedExt || rawExt
   const base =
     path
       .basename(originalName, path.extname(originalName))
@@ -111,21 +163,24 @@ export async function uploadBufferToStorage({
   }
 
   const isDocs = bucketType === 'documents'
+  const normalizedMime = String(mimeType || '').toLowerCase()
   const allowedMimes = isDocs ? DOC_MIME_TYPES : IMAGE_MIME_TYPES
-  if (!allowedMimes.has(String(mimeType || '').toLowerCase())) {
+  if (!allowedMimes.has(normalizedMime)) {
     throw new AppError(
       isDocs
         ? 'Format dokumen tidak didukung. Gunakan PDF, Office (DOCX/XLSX/PPTX), CSV, TXT, atau gambar.'
-        : 'Format gambar tidak didukung. Gunakan JPG, PNG, WEBP, GIF, atau SVG.',
+        : 'Format gambar tidak didukung. Gunakan JPG, PNG, WEBP, atau GIF.',
       415,
       'UNSUPPORTED_MEDIA_TYPE'
     )
   }
 
+  assertBufferMatchesMime(buffer, normalizedMime)
+
   const bucketName = isDocs ? env.supabaseDocsBucket : env.supabaseMediaBucket
   const cleanFolder = sanitizeFolder(folder)
   const cleanOwner = sanitizeFolder(ownerId)
-  const fileName = sanitizeFileName(originalName)
+  const fileName = sanitizeFileName(originalName, normalizedMime)
   const objectPath = `${cleanFolder}/${cleanOwner}/${fileName}`
 
   if (!isSupabaseEnabled || !supabaseAdmin) {
@@ -208,5 +263,7 @@ export async function createSignedDocumentUrl(
 
 export async function deleteStorageObject(filePath: string, bucket = env.supabaseMediaBucket): Promise<void> {
   if (!filePath || !isSupabaseEnabled || !supabaseAdmin) return
-  await supabaseAdmin.storage.from(bucket).remove([filePath]).catch(() => {})
+  await supabaseAdmin.storage.from(bucket).remove([filePath]).catch((err) => {
+    logger.warn('Failed removing storage object', { bucket, filePath, error: err?.message })
+  })
 }

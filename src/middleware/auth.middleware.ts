@@ -9,8 +9,9 @@ import type { AuthUser } from '../types/domain.js'
 
 function isDemoTokenAllowed(): boolean {
   const nodeEnv = process.env.NODE_ENV || env.nodeEnv
-  if (nodeEnv === 'production') return false
-  return nodeEnv === 'test' || !isSupabaseEnabled || process.env.ALLOW_DEMO_TOKENS === 'true'
+  if (nodeEnv !== 'test') return false
+  if (process.env.VERCEL || process.env.VERCEL_ENV) return false
+  return true
 }
 
 function assertNotSuspended(user?: AuthUser | null) {
@@ -46,13 +47,14 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       if (error || !data?.user) {
         throw new AppError('Sesi tidak valid atau telah kedaluwarsa.', 401, 'INVALID_TOKEN')
       }
-      const roleHint = data.user.user_metadata?.role || null
+      const metaRole = data.user.user_metadata?.role
+      const roleHint = metaRole === 'organizer' || metaRole === 'customer' ? metaRole : null
       const stored = await db.findUserByIdOrEmail(data.user.id, data.user.email, roleHint)
       const resolvedUser = (stored || {
         id: data.user.id,
         email: data.user.email || '',
         full_name: data.user.user_metadata?.full_name || data.user.email || 'User',
-        role: data.user.user_metadata?.role || 'customer'
+        role: metaRole === 'organizer' ? 'organizer' : 'customer'
       }) as AuthUser
       assertNotSuspended(resolvedUser)
       req.user = resolvedUser

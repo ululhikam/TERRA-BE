@@ -1,5 +1,8 @@
 import crypto from 'node:crypto'
 import { env } from '../config/env.js'
+import * as db from '../repositories/db.js'
+import * as pricingDb from '../repositories/pricing.db.js'
+import * as paymentAttemptsDb from '../repositories/payment-attempts.db.js'
 import { AppError } from '../utils/response.js'
 
 export interface MidtransItemDetail {
@@ -106,6 +109,10 @@ export function verifyMidtransSignature(
   if (expectedBuf.length !== incomingBuf.length || !crypto.timingSafeEqual(expectedBuf, incomingBuf)) {
     throw new AppError('Signature webhook Midtrans tidak valid.', 401, 'INVALID_WEBHOOK_SIGNATURE')
   }
+  const incomingMerchantId = String((payload as any)?.merchant_id || '').trim()
+  if (env.midtransMerchantId && incomingMerchantId && incomingMerchantId !== env.midtransMerchantId) {
+    throw new AppError('Merchant ID webhook Midtrans tidak cocok.', 401, 'INVALID_MERCHANT_ID')
+  }
   return true
 }
 
@@ -141,13 +148,54 @@ export function extractBaseOrderReference(midtransOrderId: string): string {
   return String(midtransOrderId || '').trim().replace(/-R[A-Z0-9]+$/i, '')
 }
 
+async function resolvePaymentAttemptContext({
+  midtransOrderId,
+  localType,
+  localId
+}: {
+  midtransOrderId: string
+  localType?: 'order' | 'billing'
+  localId?: string
+}): Promise<{ localType: 'order' | 'billing'; localId: string } | null> {
+  if (localType && localId) return { localType, localId }
+
+  const cleanId = String(midtransOrderId || '').trim()
+  const baseRef = extractBaseOrderReference(cleanId)
+  const isInvoiceLike = /^INV-/i.test(baseRef)
+
+  if (isInvoiceLike) {
+    try {
+      const tx = await pricingDb.findBillingTransactionByIdOrInvoice(baseRef)
+      return { localType: 'billing', localId: tx.id }
+    } catch {
+      // Fall through to the order lookup below.
+    }
+  }
+
+  try {
+    const order = await db.findOrderByOrderNumber(cleanId)
+    return { localType: 'order', localId: order.id }
+  } catch {
+    // Fall through to the billing lookup below.
+  }
+
+  try {
+    const tx = await pricingDb.findBillingTransactionByIdOrInvoice(cleanId)
+    return { localType: 'billing', localId: tx.id }
+  } catch {
+    return null
+  }
+}
+
 export async function createMidtransSnapTransaction({
   midtransOrderId,
   grossAmount,
   itemDetails,
   customerDetails,
   finishRedirectUrl,
-  expiryMinutes = 1440
+  expiryMinutes = 1440,
+  localType,
+  localId
 }: {
   midtransOrderId: string
   grossAmount: number
@@ -155,6 +203,8 @@ export async function createMidtransSnapTransaction({
   customerDetails?: MidtransCustomerDetails
   finishRedirectUrl?: string
   expiryMinutes?: number
+  localType?: 'order' | 'billing'
+  localId?: string
 }) {
   if (!isMidtransConfigured()) {
     throw new AppError(
@@ -192,6 +242,9 @@ export async function createMidtransSnapTransaction({
     transaction_details: {
       order_id: midtransOrderId,
       gross_amount: roundedTotal
+    },
+    credit_card: {
+      secure: true
     },
     item_details: safeItems,
     expiry: {
@@ -256,11 +309,26 @@ export async function createMidtransSnapTransaction({
     throw new AppError(`Midtrans Snap error: ${detailMsg}`, 502, 'PAYMENT_GATEWAY_ERROR')
   }
 
+  let paymentAttempt: any = null
+  const attemptContext = await resolvePaymentAttemptContext({ midtransOrderId, localType, localId })
+  if (attemptContext) {
+    const durationMinutes = Math.max(5, Math.min(4320, Math.round(expiryMinutes)))
+    paymentAttempt = await paymentAttemptsDb.createPaymentAttempt({
+      localType: attemptContext.localType,
+      localId: attemptContext.localId,
+      gatewayOrderId: midtransOrderId,
+      grossAmount: roundedTotal,
+      expiresAt: new Date(Date.now() + durationMinutes * 60 * 1000),
+      rawStatus: { source: 'snap_create', local_type: attemptContext.localType }
+    })
+  }
+
   return {
     provider: 'midtrans',
     token: String(data.token),
     redirect_url: String(data.redirect_url || ''),
     midtrans_order_id: midtransOrderId,
+    payment_attempt_id: paymentAttempt?.id || null,
     client_key: env.midtransClientKey,
     snap_js_url: getSnapJsUrl(),
     is_production: env.midtransIsProduction

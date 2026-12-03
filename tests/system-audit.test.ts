@@ -1,0 +1,382 @@
+import { describe, it, before, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+
+process.env.NODE_ENV = 'test'
+process.env.DATABASE_URL = ''
+process.env.DIRECT_URL = ''
+process.env.RESEND_API_KEY = ''
+process.env.SUPABASE_URL = ''
+process.env.SUPABASE_ANON_KEY = ''
+process.env.SUPABASE_SERVICE_ROLE_KEY = ''
+
+const { default: app } = await import('../src/app.js')
+const { store } = await import('../src/repositories/store.js')
+const { signOAuthToken, resolveOAuthFrontendOrigin } = await import('../src/config/passport.js')
+const { env } = await import('../src/config/env.js')
+
+let server
+let baseUrl
+
+before(async () => {
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, () => {
+      const { port } = server.address()
+      baseUrl = `http://127.0.0.1:${port}/api/v1`
+      resolve()
+    })
+  })
+})
+
+after(async () => {
+  if (server) {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+beforeEach(() => {
+  store.reset()
+})
+
+async function request(path: string, { method = 'GET', token = null, body = null }: any = {}) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined
+  })
+  const contentType = res.headers.get('content-type') || ''
+  const data: any = contentType.includes('application/json') ? await res.json() : await res.text()
+  return { status: res.status, data }
+}
+
+describe('SYSTEM_AUDIT Security & Authorization Regression Suite', () => {
+  it('does not leak otp_session_token on duplicate unverified POST /auth/register', async () => {
+    const email = `unverified-${Date.now()}@terra.id`
+    const first = await request('/auth/register', {
+      method: 'POST',
+      body: {
+        full_name: 'Korban Register',
+        email,
+        password: 'ValidPassword123!',
+        role: 'customer'
+      }
+    })
+    assert.equal(first.status, 201)
+
+    const second = await request('/auth/register', {
+      method: 'POST',
+      body: {
+        full_name: 'Penyerang',
+        email,
+        password: 'RandomPassword999!',
+        role: 'customer'
+      }
+    })
+    assert.equal(second.status, 409)
+    assert.equal(second.data.error.code, 'EMAIL_NOT_VERIFIED')
+    assert.equal(second.data.error.details?.[0]?.otp_session_token, undefined)
+  })
+
+  it('rejects client-supplied file_path on POST /events/:id/documents without file upload', async () => {
+    const res = await request('/events/evt-1/documents', {
+      method: 'POST',
+      token: 'demo-token-organizer',
+      body: {
+        file_name: 'secret.pdf',
+        visibility: 'public',
+        file_path: 'events/evt-victim/documents/confidential.pdf'
+      }
+    })
+    assert.equal(res.status, 400)
+    assert.equal(res.data.error.code, 'INVALID_DOCUMENT_PATH')
+  })
+
+  it('blocks non-admin organizer from unpublishing a Suspended event', async () => {
+    const evt = store.events.find((e) => e.id === 'evt-1')
+    evt.publication_status = 'Suspended'
+
+    const unpubOrg = await request('/events/evt-1/unpublish', {
+      method: 'POST',
+      token: 'demo-token-organizer'
+    })
+    assert.equal(unpubOrg.status, 403)
+    assert.equal(unpubOrg.data.error.code, 'EVENT_SUSPENDED')
+  })
+
+  it('strips QR payload on GET /tickets/:id and blocks GET /tickets/:id/qr for Pending tickets', async () => {
+    const orderRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-vip-1',
+        quantity: 1,
+        full_name: 'Pending Buyer',
+        email: 'pending@terra.id',
+        phone: '08123456789'
+      }
+    })
+    assert.equal(orderRes.status, 201)
+    const ticketId = orderRes.data.data.tickets[0].id
+
+    const detailRes = await request(`/tickets/${ticketId}`, { token: 'demo-token-customer' })
+    assert.equal(detailRes.status, 200)
+    assert.equal(detailRes.data.data.qr_payload, null)
+    assert.equal(detailRes.data.data.qr_data_url, null)
+
+    const qrRes = await request(`/tickets/${ticketId}/qr`, { token: 'demo-token-customer' })
+    assert.equal(qrRes.status, 409)
+    assert.equal(qrRes.data.error.code, 'TICKET_PAYMENT_PENDING')
+  })
+
+  it('blocks Manage Check-in-only volunteer from creating participants', async () => {
+    const volunteer = {
+      id: 'usr-vol-checkin',
+      full_name: 'Gate Volunteer',
+      email: 'gate@terra.id',
+      role: 'organizer',
+      email_verified: true,
+      is_suspended: false,
+      subscription_plan: 'unsubscribed',
+      subscription_status: 'unpaid'
+    }
+    store.users.push(volunteer)
+    store.teamMembers.push({
+      id: 'tm-gate-1',
+      event_id: 'evt-1',
+      user_id: volunteer.id,
+      email: volunteer.email,
+      name: volunteer.full_name,
+      role: 'Staff',
+      permissions: ['View Event', 'View Participants', 'Manage Check-in'],
+      status: 'Active'
+    })
+    const volToken = signOAuthToken({ id: volunteer.id, email: volunteer.email, role: 'organizer' })
+
+    const createParticipant = await request('/events/evt-1/participants', {
+      method: 'POST',
+      token: volToken,
+      body: {
+        full_name: 'Free Ticket Intruder',
+        email: 'intruder@terra.id',
+        phone: '08123456789'
+      }
+    })
+    assert.equal(createParticipant.status, 403)
+    assert.equal(createParticipant.data.error.code, 'FORBIDDEN_PERMISSION')
+  })
+
+  it('rejects OAuth open redirect userinfo bypasses like http://localhost:@attacker.com', () => {
+    const resolved = resolveOAuthFrontendOrigin('http://localhost:@attacker.com')
+    assert.equal(resolved, env.frontendUrl)
+    const cleanLocal = resolveOAuthFrontendOrigin('http://localhost:5173')
+    assert.equal(cleanLocal, 'http://localhost:5173')
+  })
+
+  it('rejects path traversal in DELETE /media', async () => {
+    const traversal = await request('/media', {
+      method: 'DELETE',
+      token: 'demo-token-organizer',
+      body: { bucket: 'terra-media', path: 'general/usr-organizer/../../other/file.png' }
+    })
+    assert.equal(traversal.status, 400)
+    assert.equal(traversal.data.error.code, 'INVALID_PATH')
+  })
+
+  it('prevents customer self-cancellation of a Paid order and preserves finance income', async () => {
+    const createRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-vip-1',
+        quantity: 1,
+        attendee: {
+          full_name: 'Audit Paid Buyer',
+          email: 'customer@terra.id',
+          phone: '08123456789'
+        }
+      }
+    })
+    assert.equal(createRes.status, 201)
+    const orderId = createRes.data.data.order.id
+
+    const verifyRes = await request(`/events/evt-1/orders/${orderId}/verify-payment`, {
+      method: 'POST',
+      token: 'demo-token-organizer'
+    })
+    assert.equal(verifyRes.status, 200)
+    const incomeCountBefore = store.incomes.filter((i) => i.order_id === orderId).length
+
+    const cancelRes = await request(`/orders/${orderId}/cancel`, {
+      method: 'POST',
+      token: 'demo-token-customer'
+    })
+    assert.equal(cancelRes.status, 409)
+    assert.equal(cancelRes.data.error.code, 'ORDER_ALREADY_PAID')
+
+    const persistedOrder = store.orders.find((o) => o.id === orderId)
+    assert.equal(persistedOrder?.payment_status, 'Verified')
+    assert.equal(store.incomes.filter((i) => i.order_id === orderId).length, incomeCountBefore)
+  })
+
+  it('ignores client-supplied midtrans_order_id in POST /payments/orders/:id/sync', async () => {
+    const createRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-vip-1',
+        quantity: 1,
+        attendee: {
+          full_name: 'Audit Sync Buyer',
+          email: 'customer@terra.id',
+          phone: '08123456789'
+        }
+      }
+    })
+    assert.equal(createRes.status, 201)
+    const orderId = createRes.data.data.order.id
+
+    const syncRes = await request(`/payments/orders/${orderId}/sync`, {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: { midtrans_order_id: 'ORD-HIJACKED-OTHER-SETTLED' }
+    })
+    assert.equal(syncRes.status, 200)
+    assert.equal(syncRes.data.data.payment_state, 'pending')
+    assert.equal(syncRes.data.data.order.payment_status, 'Pending')
+    const order = store.orders.find((o) => o.id === orderId)
+    assert.notEqual(order?.payment_metadata?.midtrans_order_id, 'ORD-HIJACKED-OTHER-SETTLED')
+  })
+
+  it('enforces billing idempotency and terminal state machine (Refunded cannot revive to Paid)', async () => {
+    const pricingDb = await import('../src/repositories/pricing.db.js')
+    const org = store.organizations.find((o) => o.id === 'org-1')
+    assert.ok(org)
+    const organizerUser = { id: org.owner_id || 'usr-organizer', email: 'organizer@terra.id', role: 'organizer' }
+    const adminUser = { id: 'usr-admin', email: 'admin@terra.id', role: 'admin' }
+
+    const { transaction } = await pricingDb.createOrReuseSubscriptionCheckout(organizerUser, {
+      organization_id: 'org-1',
+      force_new: true
+    })
+    const firstVerify = await pricingDb.adminVerifyBillingTransaction(transaction.id, adminUser, {
+      status: 'Paid',
+      admin_notes: 'First verify'
+    })
+    assert.equal(firstVerify.status, 'Paid')
+    const firstExpiry = store.users.find((u) => u.id === organizerUser.id)?.subscription_expires_at
+    assert.ok(firstExpiry)
+
+    const secondVerify = await pricingDb.adminVerifyBillingTransaction(transaction.id, adminUser, {
+      status: 'Paid',
+      admin_notes: 'Duplicate verify'
+    })
+    assert.equal(secondVerify.status, 'Paid')
+    assert.equal(store.users.find((u) => u.id === organizerUser.id)?.subscription_expires_at, firstExpiry)
+
+    const refundRes = await pricingDb.adminVerifyBillingTransaction(transaction.id, adminUser, {
+      status: 'Refunded',
+      admin_notes: 'Refund after paid'
+    })
+    assert.equal(refundRes.status, 'Refunded')
+    assert.notEqual(store.users.find((u) => u.id === organizerUser.id)?.subscription_expires_at, firstExpiry)
+
+    await assert.rejects(
+      () =>
+        pricingDb.adminVerifyBillingTransaction(transaction.id, adminUser, {
+          status: 'Paid',
+          admin_notes: 'Attempt revive terminal billing tx'
+        }),
+      (err: any) => err?.code === 'BILLING_TERMINAL_STATE' && err?.statusCode === 409
+    )
+  })
+
+  it('scopes accepted event team invite to Staff at org level and blocks permissions while Pending', async () => {
+    const db = await import('../src/repositories/db.js')
+    const inviter = store.users.find((u) => u.id === 'usr-organizer') || {
+      id: 'usr-organizer',
+      full_name: 'Organizer'
+    }
+
+    const siblingEvent = await db.createEvent(
+      {
+        organization_id: 'org-1',
+        title: 'Audit Sibling Event',
+        start_date: '2026-12-20T10:00:00.000Z',
+        end_date: '2026-12-20T18:00:00.000Z'
+      },
+      inviter
+    )
+
+    const pendingUserId = 'usr-audit-pending-' + Date.now()
+    const pendingEmail = `pending-${Date.now()}@terra.id`
+    store.users.push({
+      id: pendingUserId,
+      email: pendingEmail,
+      full_name: 'Audit Pending User',
+      role: 'organizer',
+      email_verified: true
+    })
+    const pendingInvite = await db.createTeamInvite(
+      'evt-1',
+      {
+        name: 'Audit Pending User',
+        email: pendingEmail,
+        role: 'Admin',
+        permissions: ['Manage Tickets']
+      },
+      inviter
+    )
+    const pendingPerms = await db.getUserEventPermissions(
+      { id: pendingUserId, email: pendingEmail, role: 'organizer' },
+      'evt-1'
+    )
+    assert.deepEqual(pendingPerms, [])
+
+    const acceptedUserId = 'usr-audit-accepted-' + Date.now()
+    const acceptedEmail = `accepted-${Date.now()}@terra.id`
+    store.users.push({
+      id: acceptedUserId,
+      email: acceptedEmail,
+      full_name: 'Audit Accepted User',
+      role: 'organizer',
+      email_verified: true
+    })
+    const acceptedInvite = await db.createTeamInvite(
+      'evt-1',
+      {
+        name: 'Audit Accepted User',
+        email: acceptedEmail,
+        role: 'Admin',
+        permissions: ['Manage Tickets']
+      },
+      inviter
+    )
+    await db.acceptTeamInvite(acceptedInvite.inviteToken, {
+      id: acceptedUserId,
+      email: acceptedEmail,
+      full_name: 'Audit Accepted User',
+      role: 'organizer'
+    })
+
+    const evt1Perms = await db.getUserEventPermissions(
+      { id: acceptedUserId, email: acceptedEmail, role: 'organizer' },
+      'evt-1'
+    )
+    assert.ok(evt1Perms.includes('Manage Tickets'))
+
+    const siblingPerms = await db.getUserEventPermissions(
+      { id: acceptedUserId, email: acceptedEmail, role: 'organizer' },
+      siblingEvent.id
+    )
+    assert.deepEqual(siblingPerms, [])
+
+    const org = store.organizations.find((o) => o.id === 'org-1')
+    const orgMember = org?.members?.find((m) => m.user_id === acceptedUserId)
+    assert.equal(orgMember?.role, 'Staff')
+    assert.ok(pendingInvite.inviteToken)
+  })
+})
