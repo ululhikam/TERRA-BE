@@ -5,6 +5,8 @@ import { validateBody } from '../middleware/validate.middleware.js'
 import {
   adminCreateOrganizerSchema,
   adminPlanUpdateSchema,
+  adminSystemLogBulkUpdateSchema,
+  adminSystemLogUpdateSchema,
   adminUpdateSubscriptionSchema,
   adminUserStatusSchema,
   billingVerifySchema,
@@ -19,6 +21,7 @@ import { isSupabaseEnabled, supabaseAdmin } from '../config/supabase.js'
 import { hashPassword } from '../utils/crypto.js'
 import * as db from '../repositories/db.js'
 import * as pricingDb from '../repositories/pricing.db.js'
+import * as systemLogService from '../services/system-log.service.js'
 import { sendSuccess, AppError, asyncHandler } from '../utils/response.js'
 
 const router = Router()
@@ -161,6 +164,27 @@ router.get('/admin/orders', asyncHandler(async (_req, res) => {
 
 router.get('/admin/activity-logs', asyncHandler(async (_req, res) => {
   return sendSuccess(res, await db.listAdminActivityLogs())
+}))
+
+// ---------------- PLATFORM ADMIN SYSTEM ERROR LOGS ----------------
+router.get('/admin/system-logs', asyncHandler(async (req, res) => {
+  const result = await systemLogService.listSystemErrorLogs(req.query as any)
+  return sendSuccess(res, result)
+}))
+
+router.post('/admin/system-logs/bulk-update', validateBody(adminSystemLogBulkUpdateSchema), asyncHandler(async (req, res) => {
+  const result = await systemLogService.bulkUpdateSystemErrorLogs(req.validatedBody, req.user.id)
+  return sendSuccess(res, result, `${result.updated_count} tiket log error diperbarui.`)
+}))
+
+router.get('/admin/system-logs/:idOrCode', asyncHandler(async (req, res) => {
+  const detail = await systemLogService.getSystemErrorLogDetail(req.params.idOrCode)
+  return sendSuccess(res, detail)
+}))
+
+router.patch('/admin/system-logs/:id', validateBody(adminSystemLogUpdateSchema), asyncHandler(async (req, res) => {
+  const updated = await systemLogService.updateSystemErrorLog(req.params.id, req.validatedBody, req.user.id)
+  return sendSuccess(res, updated, `Status tiket ${updated.ticket_code} diperbarui menjadi ${updated.status}.`)
 }))
 
 // ---------------- PLATFORM ADMIN PRICING & BILLING ----------------

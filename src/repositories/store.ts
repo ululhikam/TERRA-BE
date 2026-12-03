@@ -64,6 +64,7 @@ class BackendStore {
   paymentAttempts: any[]
   paymentEvents: any[]
   emailOutbox: any[]
+  systemErrorLogs: any[]
 
   constructor() {
     this.reset()
@@ -1058,6 +1059,7 @@ class BackendStore {
     this.billingAuditLogs = []
     this.paymentAttempts = []
     this.paymentEvents = []
+    this.systemErrorLogs = []
   }
 
   getEvent(eventId) {

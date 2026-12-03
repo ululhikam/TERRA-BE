@@ -3817,6 +3817,8 @@ export async function createEventReport(eventId, reporterId, data) {
 
 export async function getAdminDashboard() {
   if (!usePrisma()) {
+    const logs = store.systemErrorLogs || []
+    const since24h = Date.now() - 24 * 60 * 60 * 1000
     return {
       total_users: store.users.length,
       total_customers: store.users.filter((u) => u.role === 'customer').length,
@@ -3828,9 +3830,14 @@ export async function getAdminDashboard() {
       pending_events: store.events.filter((e) => e.publication_status === 'Pending Review').length,
       total_orders: store.orders.length,
       total_issued_tickets: store.tickets.length,
-      total_checkins: store.checkinLogs.length
+      total_checkins: store.checkinLogs.length,
+      open_system_logs: logs.filter((l) => l.status === 'open' || l.status === 'investigating').length,
+      critical_system_logs_24h: logs.filter(
+        (l) => l.severity === 'critical' && new Date(l.created_at).getTime() >= since24h
+      ).length
     }
   }
+  const since24hDate = new Date(Date.now() - 24 * 60 * 60 * 1000)
   const [
     total_customers,
     total_organizers,
@@ -3841,7 +3848,9 @@ export async function getAdminDashboard() {
     pending_events,
     total_orders,
     total_issued_tickets,
-    total_checkins
+    total_checkins,
+    open_system_logs,
+    critical_system_logs_24h
   ] = await Promise.all([
     prisma.customer.count(),
     prisma.organizer.count(),
@@ -3852,7 +3861,11 @@ export async function getAdminDashboard() {
     prisma.event.count({ where: { deleted_at: null, publication_status: 'Pending Review' } }),
     prisma.order.count(),
     prisma.ticket.count(),
-    prisma.checkinLog.count()
+    prisma.checkinLog.count(),
+    prisma.systemErrorLog.count({ where: { status: { in: ['open', 'investigating'] } } }).catch(() => 0),
+    prisma.systemErrorLog
+      .count({ where: { severity: 'critical', created_at: { gte: since24hDate } } })
+      .catch(() => 0)
   ])
   return {
     total_users: total_customers + total_organizers + total_admins,
@@ -3865,7 +3878,9 @@ export async function getAdminDashboard() {
     pending_events,
     total_orders,
     total_issued_tickets,
-    total_checkins
+    total_checkins,
+    open_system_logs,
+    critical_system_logs_24h
   }
 }
 

@@ -431,4 +431,72 @@ describe('SYSTEM_AUDIT Security & Authorization Regression Suite', () => {
     assert.notEqual(participants[0].id, participants[1].id)
     assert.equal(participants[1].registration_data.institution, 'Ekonomi')
   })
+
+  it('records backend and client error tickets with redaction, tracks user history, and enforces admin-only access', async () => {
+    // 1. Trigger a backend validation error as an authenticated customer with a sensitive password field
+    const apiErrRes = await request('/auth/login', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        email: 'invalid-email',
+        password: 'SuperSecretPassword123!'
+      }
+    })
+    assert.equal(apiErrRes.status, 422)
+    assert.ok(apiErrRes.data.ticketCode?.startsWith('ERR-'))
+    assert.equal(apiErrRes.data.error?.ticket_code, apiErrRes.data.ticketCode)
+
+    // 2. Non-admin cannot access /admin/system-logs
+    const forbiddenRes = await request('/admin/system-logs', {
+      token: 'demo-token-customer'
+    })
+    assert.equal(forbiddenRes.status, 403)
+
+    // 3. Report a frontend runtime error via POST /system-logs/client
+    const clientErrRes = await request('/system-logs/client', {
+      method: 'POST',
+      token: 'demo-token-organizer',
+      body: {
+        severity: 'critical',
+        error_code: 'VUE_RUNTIME_ERROR',
+        message: 'Cannot read properties of undefined (reading slug)',
+        path: '/dashboard/events/evt-1/profile',
+        component: 'EventProfilePage',
+        stack: 'TypeError: Cannot read properties of undefined\n    at EventProfilePage.vue:210'
+      }
+    })
+    assert.equal(clientErrRes.status, 201)
+    assert.ok(clientErrRes.data.data?.ticket_code?.startsWith('CLI-'))
+
+    // 4. Superadmin searches by Ticket Code and inspects full details + redaction
+    const listRes = await request(`/admin/system-logs?q=${encodeURIComponent(apiErrRes.data.ticketCode)}`, {
+      token: 'demo-token-admin'
+    })
+    assert.equal(listRes.status, 200)
+    assert.equal(listRes.data.data.items.length, 1)
+    const found = listRes.data.data.items[0]
+    assert.equal(found.ticket_code, apiErrRes.data.ticketCode)
+    assert.equal(found.context?.body?.password, '[REDACTED]')
+
+    const detailRes = await request(`/admin/system-logs/${encodeURIComponent(apiErrRes.data.ticketCode)}`, {
+      token: 'demo-token-admin'
+    })
+    assert.equal(detailRes.status, 200)
+    assert.equal(detailRes.data.data.log.ticket_code, apiErrRes.data.ticketCode)
+    assert.ok(Array.isArray(detailRes.data.data.recent_user_logs))
+
+    // 5. Superadmin resolves the ticket with admin notes
+    const patchRes = await request(`/admin/system-logs/${encodeURIComponent(found.id)}`, {
+      method: 'PATCH',
+      token: 'demo-token-admin',
+      body: {
+        status: 'resolved',
+        admin_notes: 'User salah input format email saat login.'
+      }
+    })
+    assert.equal(patchRes.status, 200)
+    assert.equal(patchRes.data.data.status, 'resolved')
+    assert.equal(patchRes.data.data.admin_notes, 'User salah input format email saat login.')
+    assert.ok(patchRes.data.data.resolved_at)
+  })
 })

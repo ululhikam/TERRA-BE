@@ -529,3 +529,31 @@ export const applyBundleSchema = z.object({
 export const downgradePlanSchema = z.object({
   plan_code: z.string().trim().min(1).max(64).optional().default('free')
 })
+
+export const clientErrorReportSchema = z.object({
+  ticket_code: z
+    .string()
+    .trim()
+    .regex(/^CLI-[A-Z0-9]{6}-[A-Z0-9]{6}$/)
+    .optional(),
+  severity: z.enum(['critical', 'error', 'warning']).optional().default('error'),
+  error_code: z.string().trim().max(80).optional().default('FRONTEND_RUNTIME_ERROR'),
+  message: z.string().trim().min(1, 'Pesan error wajib diisi.').max(1000),
+  path: z.string().trim().min(1).max(500),
+  http_method: z.string().trim().max(16).optional(),
+  status_code: z.coerce.number().int().min(0).max(999).nullish(),
+  stack: z.string().max(4000).nullish(),
+  component: z.string().trim().max(200).nullish(),
+  metadata: z.record(z.unknown()).optional().default({})
+})
+
+export const adminSystemLogUpdateSchema = z.object({
+  status: z.enum(['open', 'investigating', 'resolved', 'ignored']),
+  admin_notes: z.string().trim().max(2000).nullish()
+})
+
+export const adminSystemLogBulkUpdateSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).min(1).max(100),
+  status: z.enum(['open', 'investigating', 'resolved', 'ignored']),
+  admin_notes: z.string().trim().max(2000).nullish()
+})

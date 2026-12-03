@@ -5,6 +5,11 @@ import { ZodError } from 'zod'
 import { env } from '../config/env.js'
 import { logger } from '../utils/logger.js'
 import { AppError, sendError } from '../utils/response.js'
+import {
+  extractRequestActor,
+  recordSystemErrorLog,
+  redactSensitiveData
+} from '../services/system-log.service.js'
 
 export function notFoundHandler(req: Request, _res: Response, next: NextFunction) {
   next(new AppError(`Endpoint ${req.method} ${req.originalUrl} tidak ditemukan.`, 404, 'ROUTE_NOT_FOUND'))
@@ -45,24 +50,20 @@ function mapPrismaError(err: any) {
   return null
 }
 
-export function errorHandler(err: any, req: Request, res: Response, _next: NextFunction) {
-  if (err instanceof multer.MulterError) {
-    const isTooLarge = err.code === 'LIMIT_FILE_SIZE'
-    return sendError(res, {
-      statusCode: isTooLarge ? 413 : 400,
-      code: isTooLarge ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR',
-      message: isTooLarge ? 'Ukuran file maksimal 4MB.' : err.message,
-      details: []
-    })
-  }
-
+export async function errorHandler(err: any, req: Request, res: Response, _next: NextFunction) {
   const mapped = mapPrismaError(err)
   let statusCode = mapped?.statusCode || err.statusCode || 500
   let code = mapped?.code || err.code || 'INTERNAL_SERVER_ERROR'
   let message = mapped?.message || err.message || 'Terjadi kesalahan pada server.'
   let details = err.details || []
 
-  if (err instanceof ZodError) {
+  if (err instanceof multer.MulterError) {
+    const isTooLarge = err.code === 'LIMIT_FILE_SIZE'
+    statusCode = isTooLarge ? 413 : 400
+    code = isTooLarge ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR'
+    message = isTooLarge ? 'Ukuran file maksimal 4MB.' : err.message
+    details = []
+  } else if (err instanceof ZodError) {
     statusCode = 422
     code = 'VALIDATION_ERROR'
     message = 'Data input tidak valid.'
@@ -76,13 +77,16 @@ export function errorHandler(err: any, req: Request, res: Response, _next: NextF
     code = 'CORS_FORBIDDEN'
   }
 
+  const rawErrorMessage = String(err?.message || message)
+  const rawStack = typeof err?.stack === 'string' ? err.stack : null
+
   if (statusCode >= 500) {
     logger.error('Unhandled server error', {
       requestId: res.locals?.requestId,
       method: req.method,
       path: req.originalUrl,
       code,
-      errorMessage: message,
+      errorMessage: rawErrorMessage,
       stack: env.nodeEnv === 'production' ? undefined : err.stack
     })
     if (env.nodeEnv === 'production') {
@@ -95,9 +99,51 @@ export function errorHandler(err: any, req: Request, res: Response, _next: NextF
       path: req.originalUrl,
       statusCode,
       code,
-      errorMessage: message
+      errorMessage: rawErrorMessage
     })
   }
 
-  return sendError(res, { statusCode, code, message, details })
+  let ticketCode: string | undefined
+  const reqPath = String(req.originalUrl || req.url || '').split('?')[0]
+  const skipAmplification = reqPath.includes('/system-logs/client') && statusCode === 429
+  if (!skipAmplification) {
+    const severity: 'critical' | 'error' | 'warning' =
+      statusCode >= 500
+        ? 'critical'
+        : [401, 402, 403, 409, 429].includes(statusCode)
+          ? 'error'
+          : 'warning'
+    const actor = extractRequestActor(req)
+    try {
+      const saved = await recordSystemErrorLog({
+        request_id: res.locals?.requestId || req.id || null,
+        source: 'backend',
+        severity,
+        http_method: req.method,
+        path: reqPath || '/',
+        status_code: statusCode,
+        error_code: String(code || 'INTERNAL_SERVER_ERROR'),
+        message: rawErrorMessage,
+        user_id: actor.user_id,
+        user_email: actor.user_email,
+        user_name: actor.user_name,
+        user_role: actor.user_role,
+        ip_address: req.ip || null,
+        user_agent: String(req.headers['user-agent'] || '').slice(0, 400) || null,
+        details: Array.isArray(details) ? details : [],
+        context: {
+          query: redactSensitiveData(req.query || {}),
+          body: redactSensitiveData(req.body || {}),
+          raw_message: rawErrorMessage,
+          stack: rawStack,
+          referer: req.headers.referer || null
+        }
+      })
+      ticketCode = saved?.ticket_code
+    } catch {
+      // Never block error responses if logging fails
+    }
+  }
+
+  return sendError(res, { statusCode, code, message, details, ticketCode })
 }

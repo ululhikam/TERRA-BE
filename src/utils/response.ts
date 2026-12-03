@@ -45,22 +45,31 @@ export function sendError(
     statusCode = 500,
     code = 'INTERNAL_SERVER_ERROR',
     message = 'Terjadi kesalahan pada server.',
-    details = []
+    details = [],
+    ticketCode
   }: {
     statusCode?: number
     code?: string
     message?: string
     details?: any[]
+    ticketCode?: string
   }
 ) {
+  const errorObj: Record<string, any> = {
+    code,
+    message,
+    details
+  }
+  if (ticketCode) {
+    errorObj.ticket_code = ticketCode
+  }
   const body: Record<string, any> = {
     success: false,
-    error: {
-      code,
-      message,
-      details
-    },
+    error: errorObj,
     timestamp: new Date().toISOString()
+  }
+  if (ticketCode) {
+    body.ticketCode = ticketCode
   }
   if (res.locals?.requestId) {
     body.requestId = res.locals.requestId

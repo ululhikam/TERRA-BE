@@ -18,6 +18,7 @@ import mediaRoutes from './media.routes.js'
 import pricingRoutes from './pricing.routes.js'
 import paymentRoutes from './payment.routes.js'
 import seoRoutes from './seo.routes.js'
+import systemLogsRoutes from './system-logs.routes.js'
 
 const router = Router()
 
@@ -59,5 +60,6 @@ router.use(adminRoutes)
 router.use(mediaRoutes)
 router.use(paymentRoutes)
 router.use(seoRoutes)
+router.use(systemLogsRoutes)
 
 export default router

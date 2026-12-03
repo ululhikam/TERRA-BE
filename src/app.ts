@@ -108,6 +108,19 @@ app.use(
 )
 app.use(['/api/v1/orders', '/api/v1/tickets/check-in', '/api/v1/tickets/validate'], sensitiveActionLimiter)
 
+const clientErrorLogLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipTestRateLimit,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMITED', message: 'Terlalu banyak laporan error dari klien.' }
+  }
+})
+app.use('/api/v1/system-logs/client', clientErrorLogLimiter)
+
 app.use(express.json({ limit: '5mb' }))
 app.use(express.urlencoded({ extended: true }))
 app.use(requestLogger)

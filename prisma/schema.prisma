@@ -935,3 +935,39 @@ model PaymentEvent {
   @@index([gateway_order_id])
   @@map("payment_events")
 }
+
+model SystemErrorLog {
+  id           String    @id @default(uuid())
+  ticket_code  String    @unique
+  request_id   String?
+  source       String    @default("backend")
+  severity     String    @default("error")
+  status       String    @default("open")
+  http_method  String?
+  path         String
+  status_code  Int?
+  error_code   String
+  message      String
+  fingerprint  String?
+  user_id      String?
+  user_email   String?
+  user_name    String?
+  user_role    String?
+  ip_address   String?
+  user_agent   String?
+  details      Json      @default("[]")
+  context      Json      @default("{}")
+  admin_notes  String?
+  resolved_by  String?
+  resolved_at  DateTime?
+  created_at   DateTime  @default(now())
+  updated_at   DateTime  @updatedAt
+
+  @@index([request_id])
+  @@index([user_id])
+  @@index([user_email])
+  @@index([status, severity])
+  @@index([error_code])
+  @@index([created_at])
+  @@map("system_error_logs")
+}
