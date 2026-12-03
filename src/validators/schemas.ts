@@ -53,49 +53,49 @@ export const organizationMemberSchema = z.object({
 })
 
 export const speakerItemSchema = z.object({
-  id: z.string().optional(),
+  id: z.string().nullish(),
   name: z.string().min(1),
-  type: z.string().default('Pemateri'),
-  role_title: z.string().optional().default(''),
-  topic: z.string().optional().default(''),
-  avatar_url: optionalHttpUrlSchema.optional().default('')
+  type: z.string().nullish().transform((v) => v || 'Pemateri'),
+  role_title: z.string().nullish().transform((v) => v || ''),
+  topic: z.string().nullish().transform((v) => v || ''),
+  avatar_url: optionalHttpUrlSchema.nullish().transform((v) => v || '')
 })
 
 export const scheduleItemSchema = z.object({
-  id: z.string().optional(),
-  event_id: z.string().optional(),
+  id: z.string().nullish(),
+  event_id: z.string().nullish(),
   title: z.string().min(1),
-  description: z.string().optional(),
-  date: z.string().optional(),
+  description: z.string().nullish().transform((v) => v || ''),
+  date: z.string().nullish().transform((v) => v || ''),
   start_time: z.string().min(1),
   end_time: z.string().min(1),
-  location: z.string().optional().default('Main Stage'),
-  pic: z.string().optional().default(''),
-  track: z.string().optional().default(''),
-  visibility: z.enum(['public', 'internal']).default('public')
+  location: z.string().nullish().transform((v) => v || 'Main Stage'),
+  pic: z.string().nullish().transform((v) => v || ''),
+  track: z.string().nullish().transform((v) => v || ''),
+  visibility: z.enum(['public', 'internal']).nullish().transform((v) => v || 'public')
 })
 
 export const eventCreateSchema = z.object({
   organization_id: z.string().min(1),
   parent_event_id: z.string().nullable().optional(),
-  title: z.string().min(3),
-  slug: z.string().min(3).optional(),
-  description: z.string().optional(),
-  category_id: z.string().optional(),
-  category: z.string().optional(),
-  poster_url: optionalHttpUrlSchema.optional(),
-  banner_url: optionalHttpUrlSchema.optional(),
-  gallery: z.array(optionalHttpUrlSchema).max(20).optional(),
+  title: z.string().min(3, 'Judul event minimal 3 karakter.'),
+  slug: z.string().min(3, 'Slug event minimal 3 karakter.').nullish(),
+  description: z.string().nullish(),
+  category_id: z.string().nullish(),
+  category: z.string().nullish(),
+  poster_url: optionalHttpUrlSchema.nullish(),
+  banner_url: optionalHttpUrlSchema.nullish(),
+  gallery: z.array(optionalHttpUrlSchema).max(20).nullish(),
   location_type: z.enum(['online', 'offline', 'hybrid']).default('offline'),
-  location_name: z.string().max(200).optional(),
-  address: z.string().max(500).optional(),
-  online_url: optionalHttpUrlSchema.optional(),
+  location_name: z.string().max(200).nullish(),
+  address: z.string().max(500).nullish(),
+  online_url: optionalHttpUrlSchema.nullish(),
   start_at: z.string().min(1),
   end_at: z.string().min(1),
   timezone: z.string().default('Asia/Jakarta'),
   capacity: z.coerce.number().int().min(0).default(100),
   visibility: z.enum(['public', 'private', 'unlisted']).default('public'),
-  theme_color: z.string().optional()
+  theme_color: z.string().nullish()
 })
 
 export const eventUpdateSchema = eventCreateSchema
