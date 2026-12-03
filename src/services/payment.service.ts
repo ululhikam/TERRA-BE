@@ -89,7 +89,10 @@ export function verifyMidtransSignature(
   },
   serverKey = env.midtransServerKey
 ): boolean {
-  if (!serverKey) {
+  const candidateKeys = Array.from(
+    new Set([String(serverKey || '').trim(), String(env.midtransSignatureKey || '').trim()].filter(Boolean))
+  )
+  if (candidateKeys.length === 0) {
     throw new AppError('MIDTRANS_SERVER_KEY belum dikonfigurasi pada server.', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED')
   }
   const orderId = String(payload?.order_id || '').trim()
@@ -102,11 +105,14 @@ export function verifyMidtransSignature(
     throw new AppError('Payload notifikasi Midtrans tidak lengkap.', 400, 'INVALID_WEBHOOK_PAYLOAD')
   }
 
-  const expectedSig = computeMidtransSignature({ orderId, statusCode, grossAmount, serverKey }).toLowerCase()
-  const expectedBuf = Buffer.from(expectedSig, 'utf8')
   const incomingBuf = Buffer.from(incomingSig, 'utf8')
+  const matched = candidateKeys.some((key) => {
+    const expectedSig = computeMidtransSignature({ orderId, statusCode, grossAmount, serverKey: key }).toLowerCase()
+    const expectedBuf = Buffer.from(expectedSig, 'utf8')
+    return expectedBuf.length === incomingBuf.length && crypto.timingSafeEqual(expectedBuf, incomingBuf)
+  })
 
-  if (expectedBuf.length !== incomingBuf.length || !crypto.timingSafeEqual(expectedBuf, incomingBuf)) {
+  if (!matched) {
     throw new AppError('Signature webhook Midtrans tidak valid.', 401, 'INVALID_WEBHOOK_SIGNATURE')
   }
   const incomingMerchantId = String((payload as any)?.merchant_id || '').trim()

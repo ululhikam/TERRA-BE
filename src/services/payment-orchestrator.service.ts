@@ -1245,36 +1245,90 @@ export async function processMidtransWebhook(payload: Record<string, any>) {
     }
   }
 
+  let effectivePayload = payload
+  let effectiveState = state
+  let effectiveAmount = incomingAmount
+  let effectiveEventKey = eventKey
+
   try {
-    verifyMidtransSignature(payload)
+    try {
+      verifyMidtransSignature(payload)
+    } catch (sigErr: any) {
+      if (sigErr?.code !== 'INVALID_WEBHOOK_SIGNATURE' || !isMidtransConfigured()) {
+        throw sigErr
+      }
+
+      let gatewayStatus: Record<string, any> | null = null
+      try {
+        gatewayStatus = await fetchMidtransTransactionStatus(midtransOrderId)
+      } catch {
+        throw sigErr
+      }
+
+      if (
+        !gatewayStatus ||
+        gatewayStatus.not_yet_submitted === true ||
+        String(gatewayStatus.status_code || '') === '404' ||
+        String(gatewayStatus.order_id || '').trim() !== midtransOrderId
+      ) {
+        throw sigErr
+      }
+
+      const gatewayMerchantId = String(gatewayStatus.merchant_id || '').trim()
+      if (env.midtransMerchantId && gatewayMerchantId && gatewayMerchantId !== env.midtransMerchantId) {
+        throw new AppError('Merchant ID webhook Midtrans tidak cocok.', 401, 'INVALID_MERCHANT_ID')
+      }
+
+      const incomingTxId = String(payload?.transaction_id || '').trim()
+      const gatewayTxId = String(gatewayStatus.transaction_id || '').trim()
+      if (incomingTxId && gatewayTxId && incomingTxId !== gatewayTxId) {
+        throw sigErr
+      }
+
+      console.warn('[Midtrans Webhook Verified via Status API]', {
+        order_id: midtransOrderId,
+        incoming_status: payload?.transaction_status,
+        verified_status: gatewayStatus?.transaction_status
+      })
+
+      effectivePayload = gatewayStatus
+      effectiveState = mapMidtransTransactionState(effectivePayload || {})
+      effectiveAmount = roundAmount(effectivePayload?.gross_amount)
+      effectiveEventKey = paymentAttemptsDb.buildPaymentEventKey({
+        gatewayOrderId: midtransOrderId,
+        transactionStatus: effectivePayload?.transaction_status,
+        transactionId: effectivePayload?.transaction_id,
+        refundChargebackId: effectivePayload?.refund_chargeback_id
+      })
+    }
 
     console.info('[Midtrans Webhook]', {
       order_id: midtransOrderId,
-      transaction_status: payload.transaction_status,
-      state,
-      incomingAmount
+      transaction_status: effectivePayload.transaction_status,
+      state: effectiveState,
+      incomingAmount: effectiveAmount
     })
 
-    const result = await handleVerifiedWebhook(payload)
+    const result = await handleVerifiedWebhook(effectivePayload)
     await recordEventSafely({
-      eventKey,
+      eventKey: effectiveEventKey,
       gatewayOrderId: midtransOrderId,
-      transactionStatus: payload?.transaction_status || null,
-      transactionId: payload?.transaction_id || null,
-      refundChargebackId: payload?.refund_chargeback_id || null,
-      payloadSanitized: sanitizeGatewayPayload(payload),
+      transactionStatus: effectivePayload?.transaction_status || null,
+      transactionId: effectivePayload?.transaction_id || null,
+      refundChargebackId: effectivePayload?.refund_chargeback_id || null,
+      payloadSanitized: sanitizeGatewayPayload(effectivePayload),
       processedAt: new Date(),
       processingResult: result?.processing_result || result?.payment_state || 'processed'
     })
     return result
   } catch (err: any) {
     await recordEventSafely({
-      eventKey,
+      eventKey: effectiveEventKey,
       gatewayOrderId: midtransOrderId,
-      transactionStatus: payload?.transaction_status || null,
-      transactionId: payload?.transaction_id || null,
-      refundChargebackId: payload?.refund_chargeback_id || null,
-      payloadSanitized: sanitizeGatewayPayload(payload),
+      transactionStatus: effectivePayload?.transaction_status || null,
+      transactionId: effectivePayload?.transaction_id || null,
+      refundChargebackId: effectivePayload?.refund_chargeback_id || null,
+      payloadSanitized: sanitizeGatewayPayload(effectivePayload),
       processedAt: new Date(),
       processingResult: 'error',
       errorMessage: err?.message || String(err)

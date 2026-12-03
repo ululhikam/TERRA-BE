@@ -49,6 +49,7 @@ export interface EnvConfig {
   oauthJwtSecret: string
   adminWhatsappNumber: string
   midtransServerKey: string
+  midtransSignatureKey: string
   midtransClientKey: string
   midtransMerchantId: string
   midtransIsProduction: boolean
