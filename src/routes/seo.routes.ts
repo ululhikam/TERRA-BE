@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import sharp from 'sharp'
 import { CANONICAL_SITE_URL } from '../config/env.js'
 import * as db from '../repositories/db.js'
 import { asyncHandler } from '../utils/response.js'
@@ -81,6 +82,7 @@ function renderShareHtml({
   description,
   canonicalUrl,
   imageUrl,
+  imageType,
   imageAlt,
   heading,
   ctaLabel,
@@ -90,6 +92,7 @@ function renderShareHtml({
   description: string
   canonicalUrl: string
   imageUrl: string
+  imageType?: string
   imageAlt: string
   heading: string
   ctaLabel: string
@@ -97,6 +100,9 @@ function renderShareHtml({
 }) {
   const ldScript = jsonLd
     ? `\n    <script type="application/ld+json">${serializeJsonLd(jsonLd)}</script>`
+    : ''
+  const imageTypeMeta = imageType
+    ? `\n    <meta property="og:image:type" content="${escapeHtml(imageType)}" />`
     : ''
 
   return `<!doctype html>
@@ -115,7 +121,7 @@ function renderShareHtml({
     <meta property="og:description" content="${escapeHtml(description)}" />
     <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
     <meta property="og:image" content="${escapeHtml(imageUrl)}" />
-    <meta property="og:image:secure_url" content="${escapeHtml(imageUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtml(imageUrl)}" />${imageTypeMeta}
     <meta property="og:image:alt" content="${escapeHtml(imageAlt)}" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtml(title)}" />
@@ -222,7 +228,11 @@ async function handleEventSharePage(slugParam: string, mode: 'event' | 'checkout
         ? `${CANONICAL_SITE_URL}/checkout/${encodedSlug}`
         : `${CANONICAL_SITE_URL}/events/${encodedSlug}`
     const eventUrl = `${CANONICAL_SITE_URL}/events/${encodedSlug}`
-    const imageUrl = resolvePublicImageUrl(event.poster_url || event.banner_url)
+    const hasCustomPoster = Boolean(event.poster_url || event.banner_url)
+    const imageUrl = hasCustomPoster
+      ? `${CANONICAL_SITE_URL}/api/v1/seo/og-image/events/${encodedSlug}`
+      : DEFAULT_OG_IMAGE
+    const imageType = hasCustomPoster ? 'image/jpeg' : 'image/png'
     const dateStr = formatReadableDateId(event.start_at || event.start_date)
     const locationLabel = event.location_name || (event.location_type === 'online' ? 'Online' : 'Indonesia')
     const summaryBase = cleanPlainText(event.description, 115)
@@ -321,6 +331,7 @@ async function handleEventSharePage(slugParam: string, mode: 'event' | 'checkout
       description,
       canonicalUrl,
       imageUrl,
+      imageType,
       imageAlt: event.title,
       heading: mode === 'checkout' ? `Form Tiket: ${event.title}` : event.title,
       ctaLabel:
@@ -358,6 +369,46 @@ router.get(
 router.get(
   '/seo/share/checkout/:slug',
   asyncHandler(async (req, res) => handleEventSharePage(req.params.slug, 'checkout', res))
+)
+
+router.get(
+  '/seo/og-image/events/:slug',
+  asyncHandler(async (req, res) => {
+    try {
+      const event = await db.getPublicEventBySlugOrId(req.params.slug)
+      const sourceUrl = resolvePublicImageUrl(event.poster_url || event.banner_url)
+      if (!sourceUrl || sourceUrl === DEFAULT_OG_IMAGE) {
+        return res.redirect(302, DEFAULT_OG_IMAGE)
+      }
+
+      const imgRes = await fetch(sourceUrl, { signal: AbortSignal.timeout(8000) })
+      if (!imgRes.ok) {
+        return res.redirect(302, sourceUrl)
+      }
+
+      const rawBuffer = Buffer.from(await imgRes.arrayBuffer())
+      let jpegBuffer = await sharp(rawBuffer)
+        .rotate()
+        .resize({ width: 1000, height: 1000, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 80, progressive: true })
+        .toBuffer()
+
+      if (jpegBuffer.byteLength > 250 * 1024) {
+        jpegBuffer = await sharp(rawBuffer)
+          .rotate()
+          .resize({ width: 720, height: 720, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 72, progressive: true })
+          .toBuffer()
+      }
+
+      res.setHeader('Content-Type', 'image/jpeg')
+      res.setHeader('Content-Length', String(jpegBuffer.byteLength))
+      res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800')
+      return res.status(200).send(jpegBuffer)
+    } catch {
+      return res.redirect(302, DEFAULT_OG_IMAGE)
+    }
+  })
 )
 
 router.get(
