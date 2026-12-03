@@ -212,130 +212,152 @@ ${entries.join('\n')}
   })
 )
 
+async function handleEventSharePage(slugParam: string, mode: 'event' | 'checkout', res: any) {
+  try {
+    const event = await db.getPublicEventBySlugOrId(slugParam)
+    const slug = event.slug || slugParam
+    const encodedSlug = encodeURIComponent(String(slug))
+    const canonicalUrl =
+      mode === 'checkout'
+        ? `${CANONICAL_SITE_URL}/checkout/${encodedSlug}`
+        : `${CANONICAL_SITE_URL}/events/${encodedSlug}`
+    const eventUrl = `${CANONICAL_SITE_URL}/events/${encodedSlug}`
+    const imageUrl = resolvePublicImageUrl(event.poster_url || event.banner_url)
+    const dateStr = formatReadableDateId(event.start_at || event.start_date)
+    const locationLabel = event.location_name || (event.location_type === 'online' ? 'Online' : 'Indonesia')
+    const summaryBase = cleanPlainText(event.description, 115)
+    const metaSuffix = [dateStr, locationLabel].filter(Boolean).join(' • ')
+    const ctaSuffix =
+      mode === 'checkout'
+        ? 'Isi form tiket resmi & dapatkan QR Pass instan di TERRA.'
+        : 'Pesan tiket resmi & QR Pass instan di TERRA.'
+    const description =
+      cleanPlainText(
+        `${summaryBase ? `${summaryBase} — ` : ''}${metaSuffix ? `${metaSuffix}. ` : ''}${ctaSuffix}`,
+        160
+      ) || 'Dapatkan tiket event resmi & QR Pass instan di TERRA.'
+
+    const attendanceMode =
+      event.location_type === 'online'
+        ? 'https://schema.org/OnlineEventAttendanceMode'
+        : event.location_type === 'hybrid'
+          ? 'https://schema.org/MixedEventAttendanceMode'
+          : 'https://schema.org/OfflineEventAttendanceMode'
+
+    const offlineLocation = {
+      '@type': 'Place',
+      name: event.location_name || 'Lokasi Event',
+      address: {
+        '@type': 'PostalAddress',
+        streetAddress: event.address || event.location_name || 'Indonesia',
+        addressCountry: 'ID'
+      }
+    }
+    const virtualLocation = {
+      '@type': 'VirtualLocation',
+      url: event.online_url || eventUrl
+    }
+
+    const locationSchema =
+      event.location_type === 'online'
+        ? virtualLocation
+        : event.location_type === 'hybrid'
+          ? [offlineLocation, virtualLocation]
+          : offlineLocation
+
+    const ticketTypes = Array.isArray(event.ticket_types) ? event.ticket_types : []
+    const offers =
+      ticketTypes.length > 0
+        ? ticketTypes.map((t: any) => ({
+            '@type': 'Offer',
+            name: t.name || 'Tiket Event',
+            price: Number(t.price || 0),
+            priceCurrency: 'IDR',
+            availability:
+              Number(t.quantity || 0) - Number(t.sold_quantity || 0) > 0
+                ? 'https://schema.org/InStock'
+                : 'https://schema.org/SoldOut',
+            url: canonicalUrl
+          }))
+        : [
+            {
+              '@type': 'Offer',
+              name: 'Tiket Masuk',
+              price: 0,
+              priceCurrency: 'IDR',
+              availability: 'https://schema.org/InStock',
+              url: canonicalUrl
+            }
+          ]
+
+    const orgName = event.organization?.name || event.organization_name || 'TERRA Verified Organizer'
+    const orgSlug = event.organization?.slug || event.organization_slug
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'Event',
+      name: event.title,
+      description,
+      url: canonicalUrl,
+      image: [imageUrl],
+      startDate: event.start_at || event.start_date,
+      endDate: event.end_at || event.end_date || event.start_at || event.start_date,
+      eventStatus: 'https://schema.org/EventScheduled',
+      eventAttendanceMode: attendanceMode,
+      location: locationSchema,
+      organizer: {
+        '@type': 'Organization',
+        name: orgName,
+        ...(orgSlug ? { url: `${CANONICAL_SITE_URL}/organizers/${encodeURIComponent(String(orgSlug))}` } : {})
+      },
+      offers
+    }
+
+    const html = renderShareHtml({
+      title:
+        mode === 'checkout'
+          ? `Beli Tiket ${event.title} | TERRA`
+          : `${event.title} — Tiket & Jadwal Resmi | TERRA`,
+      description,
+      canonicalUrl,
+      imageUrl,
+      imageAlt: event.title,
+      heading: mode === 'checkout' ? `Form Tiket: ${event.title}` : event.title,
+      ctaLabel:
+        mode === 'checkout'
+          ? 'Isi Form Tiket & Pesan Sekarang di TERRA'
+          : 'Beli Tiket & Lihat Detail Event di TERRA',
+      jsonLd
+    })
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600')
+    return res.status(200).send(html)
+  } catch {
+    const html = renderShareHtml({
+      title: 'TERRA — Platform Tiket Event & Ekosistem Manajemen Kepanitiaan',
+      description:
+        'Temukan konser, festival kampus, seminar, dan workshop resmi dengan e-ticket QR instan di terra.concern.web.id.',
+      canonicalUrl: `${CANONICAL_SITE_URL}/events`,
+      imageUrl: DEFAULT_OG_IMAGE,
+      imageAlt: 'TERRA Event Ecosystem',
+      heading: 'Jelajahi Event di TERRA',
+      ctaLabel: 'Lihat Semua Event di TERRA'
+    })
+    res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    res.setHeader('Cache-Control', 'public, max-age=60')
+    return res.status(404).send(html)
+  }
+}
+
 router.get(
   '/seo/share/events/:slug',
-  asyncHandler(async (req, res) => {
-    try {
-      const event = await db.getPublicEventBySlugOrId(req.params.slug)
-      const slug = event.slug || req.params.slug
-      const canonicalUrl = `${CANONICAL_SITE_URL}/events/${encodeURIComponent(String(slug))}`
-      const imageUrl = resolvePublicImageUrl(event.poster_url || event.banner_url)
-      const dateStr = formatReadableDateId(event.start_at || event.start_date)
-      const locationLabel = event.location_name || (event.location_type === 'online' ? 'Online' : 'Indonesia')
-      const summaryBase = cleanPlainText(event.description, 115)
-      const metaSuffix = [dateStr, locationLabel].filter(Boolean).join(' • ')
-      const description =
-        cleanPlainText(
-          `${summaryBase ? `${summaryBase} — ` : ''}${metaSuffix ? `${metaSuffix}. ` : ''}Pesan tiket resmi & QR Pass instan di TERRA.`,
-          160
-        ) || 'Dapatkan tiket event resmi & QR Pass instan di TERRA.'
+  asyncHandler(async (req, res) => handleEventSharePage(req.params.slug, 'event', res))
+)
 
-      const attendanceMode =
-        event.location_type === 'online'
-          ? 'https://schema.org/OnlineEventAttendanceMode'
-          : event.location_type === 'hybrid'
-            ? 'https://schema.org/MixedEventAttendanceMode'
-            : 'https://schema.org/OfflineEventAttendanceMode'
-
-      const offlineLocation = {
-        '@type': 'Place',
-        name: event.location_name || 'Lokasi Event',
-        address: {
-          '@type': 'PostalAddress',
-          streetAddress: event.address || event.location_name || 'Indonesia',
-          addressCountry: 'ID'
-        }
-      }
-      const virtualLocation = {
-        '@type': 'VirtualLocation',
-        url: event.online_url || canonicalUrl
-      }
-
-      const locationSchema =
-        event.location_type === 'online'
-          ? virtualLocation
-          : event.location_type === 'hybrid'
-            ? [offlineLocation, virtualLocation]
-            : offlineLocation
-
-      const ticketTypes = Array.isArray(event.ticket_types) ? event.ticket_types : []
-      const offers =
-        ticketTypes.length > 0
-          ? ticketTypes.map((t: any) => ({
-              '@type': 'Offer',
-              name: t.name || 'Tiket Event',
-              price: Number(t.price || 0),
-              priceCurrency: 'IDR',
-              availability:
-                Number(t.quantity || 0) - Number(t.sold_quantity || 0) > 0
-                  ? 'https://schema.org/InStock'
-                  : 'https://schema.org/SoldOut',
-              url: canonicalUrl
-            }))
-          : [
-              {
-                '@type': 'Offer',
-                name: 'Tiket Masuk',
-                price: 0,
-                priceCurrency: 'IDR',
-                availability: 'https://schema.org/InStock',
-                url: canonicalUrl
-              }
-            ]
-
-      const orgName = event.organization?.name || event.organization_name || 'TERRA Verified Organizer'
-      const orgSlug = event.organization?.slug || event.organization_slug
-
-      const jsonLd = {
-        '@context': 'https://schema.org',
-        '@type': 'Event',
-        name: event.title,
-        description,
-        url: canonicalUrl,
-        image: [imageUrl],
-        startDate: event.start_at || event.start_date,
-        endDate: event.end_at || event.end_date || event.start_at || event.start_date,
-        eventStatus: 'https://schema.org/EventScheduled',
-        eventAttendanceMode: attendanceMode,
-        location: locationSchema,
-        organizer: {
-          '@type': 'Organization',
-          name: orgName,
-          ...(orgSlug ? { url: `${CANONICAL_SITE_URL}/organizers/${encodeURIComponent(String(orgSlug))}` } : {})
-        },
-        offers
-      }
-
-      const html = renderShareHtml({
-        title: `${event.title} — Tiket & Jadwal Resmi | TERRA`,
-        description,
-        canonicalUrl,
-        imageUrl,
-        imageAlt: event.title,
-        heading: event.title,
-        ctaLabel: 'Beli Tiket & Lihat Detail Event di TERRA',
-        jsonLd
-      })
-
-      res.setHeader('Content-Type', 'text/html; charset=utf-8')
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600')
-      return res.status(200).send(html)
-    } catch {
-      const html = renderShareHtml({
-        title: 'TERRA — Platform Tiket Event & Ekosistem Manajemen Kepanitiaan',
-        description:
-          'Temukan konser, festival kampus, seminar, dan workshop resmi dengan e-ticket QR instan di terra.concern.web.id.',
-        canonicalUrl: `${CANONICAL_SITE_URL}/events`,
-        imageUrl: DEFAULT_OG_IMAGE,
-        imageAlt: 'TERRA Event Ecosystem',
-        heading: 'Jelajahi Event di TERRA',
-        ctaLabel: 'Lihat Semua Event di TERRA'
-      })
-      res.setHeader('Content-Type', 'text/html; charset=utf-8')
-      res.setHeader('Cache-Control', 'public, max-age=60')
-      return res.status(404).send(html)
-    }
-  })
+router.get(
+  '/seo/share/checkout/:slug',
+  asyncHandler(async (req, res) => handleEventSharePage(req.params.slug, 'checkout', res))
 )
 
 router.get(

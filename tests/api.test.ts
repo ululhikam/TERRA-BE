@@ -1245,6 +1245,16 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     )
     assert.ok(shareEventRes.data.includes('"@type":"Event"'))
 
+    const shareCheckoutRes = await request(`/seo/share/checkout/${encodeURIComponent(firstEvent.slug)}`)
+    assert.equal(shareCheckoutRes.status, 200)
+    assert.ok((shareCheckoutRes.headers.get('content-type') || '').includes('text/html'))
+    assert.ok(shareCheckoutRes.data.includes('property="og:image"'))
+    assert.ok(
+      shareCheckoutRes.data.includes(
+        `https://terra.concern.web.id/checkout/${encodeURIComponent(firstEvent.slug)}`
+      )
+    )
+
     const shareOrgRes = await request('/seo/share/organizers/nusantara-tech')
     assert.equal(shareOrgRes.status, 200)
     assert.ok((shareOrgRes.headers.get('content-type') || '').includes('text/html'))
