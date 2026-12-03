@@ -260,12 +260,14 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
       email_verified: true
     })
 
+    const token = signOAuthToken({ ...syncedUser, provider: syncedUser.provider || 'email' })
+
     return sendSuccess(
       res,
       {
         user: sanitizeUser(syncedUser),
-        access_token: data.session.access_token,
-        refresh_token: data.session.refresh_token,
+        access_token: token,
+        refresh_token: null,
         mode: 'supabase'
       },
       'Login berhasil.'
