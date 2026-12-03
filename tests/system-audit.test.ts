@@ -499,4 +499,132 @@ describe('SYSTEM_AUDIT Security & Authorization Regression Suite', () => {
     assert.equal(patchRes.data.data.admin_notes, 'User salah input format email saat login.')
     assert.ok(patchRes.data.data.resolved_at)
   })
+
+  it('applies configurable ticketing platform admin fee %, snapshots orders, and separates organizer finance income', async () => {
+    const { computeMidtransSignature } = await import('../src/services/payment.service.js')
+    const prevKey = env.midtransServerKey
+    env.midtransServerKey = 'SB-Mid-server-TERRA-TEST-SECRET'
+
+    try {
+      // 1. Free ticket keeps Rp 0 fee & Rp 0 total
+      const freeOrderRes = await request('/orders', {
+        method: 'POST',
+        token: 'demo-token-customer',
+        body: {
+          event_id: 'evt-1',
+          ticket_type_id: 'tkt-1',
+          quantity: 1,
+          attendee: { full_name: 'Peserta Gratis', email: 'gratis@terra.id', phone: '081234567890' }
+        }
+      })
+      assert.equal(freeOrderRes.status, 201)
+      assert.equal(freeOrderRes.data.data.order.subtotal, 0)
+      assert.equal(freeOrderRes.data.data.order.platform_fee, 0)
+      assert.equal(freeOrderRes.data.data.order.total, 0)
+
+      // 2. Paid ticket uses default 5% fee (250000 -> fee 12500 -> total 262500)
+      const firstPaidRes = await request('/orders', {
+        method: 'POST',
+        token: 'demo-token-customer',
+        body: {
+          event_id: 'evt-1',
+          ticket_type_id: 'tkt-vip-1',
+          quantity: 1,
+          attendee: { full_name: 'Pembeli Pertama', email: 'vip1@terra.id', phone: '081234567891' }
+        }
+      })
+      assert.equal(firstPaidRes.status, 201)
+      const firstOrder = firstPaidRes.data.data.order
+      assert.equal(firstOrder.subtotal, 250000)
+      assert.equal(firstOrder.platform_fee_percent, 5)
+      assert.equal(firstOrder.platform_fee, 12500)
+      assert.equal(firstOrder.total, 262500)
+
+      // 3. Non-admin blocked (403) and out-of-range fee rejected (422)
+      const forbiddenFeeRes = await request('/admin/pricing/platform-fee', {
+        method: 'PATCH',
+        token: 'demo-token-organizer',
+        body: { ticketing_admin_fee_percent: 10 }
+      })
+      assert.equal(forbiddenFeeRes.status, 403)
+
+      const invalidFeeRes = await request('/admin/pricing/platform-fee', {
+        method: 'PATCH',
+        token: 'demo-token-admin',
+        body: { ticketing_admin_fee_percent: 60 }
+      })
+      assert.equal(invalidFeeRes.status, 422)
+
+      // 4. Superadmin updates fee to 2.5%
+      const updateFeeRes = await request('/admin/pricing/platform-fee', {
+        method: 'PATCH',
+        token: 'demo-token-admin',
+        body: { ticketing_admin_fee_percent: 2.5 }
+      })
+      assert.equal(updateFeeRes.status, 200)
+      assert.equal(updateFeeRes.data.data.ticketing_admin_fee_percent, 2.5)
+
+      // Public event & catalog reflect new 2.5%
+      const pubRes = await request('/marketplace/events/evt-1')
+      assert.equal(pubRes.status, 200)
+      assert.equal(pubRes.data.data.platform_fee_percent, 2.5)
+
+      // 5. Subsequent paid order snapshots 2.5% (6250 -> total 256250), first order stays 262500
+      const secondPaidRes = await request('/orders', {
+        method: 'POST',
+        token: 'demo-token-customer',
+        body: {
+          event_id: 'evt-1',
+          ticket_type_id: 'tkt-vip-1',
+          quantity: 1,
+          attendee: { full_name: 'Pembeli Kedua', email: 'vip2@terra.id', phone: '081234567892' }
+        }
+      })
+      assert.equal(secondPaidRes.status, 201)
+      const secondOrder = secondPaidRes.data.data.order
+      assert.equal(secondOrder.subtotal, 250000)
+      assert.equal(secondOrder.platform_fee_percent, 2.5)
+      assert.equal(secondOrder.platform_fee, 6250)
+      assert.equal(secondOrder.total, 256250)
+      assert.equal(firstOrder.total, 262500)
+
+      // 6. Settle first order via webhook -> Organizer finance gets subtotal (250000) and Admin stats track fee (12500)
+      const grossStr = `${Number(firstOrder.total)}.00`
+      const sig = computeMidtransSignature({
+        orderId: firstOrder.order_number,
+        statusCode: '200',
+        grossAmount: grossStr,
+        serverKey: env.midtransServerKey
+      })
+      const settleRes = await request('/payments/midtrans/webhook', {
+        method: 'POST',
+        body: {
+          order_id: firstOrder.order_number,
+          status_code: '200',
+          gross_amount: grossStr,
+          transaction_status: 'settlement',
+          payment_type: 'qris',
+          transaction_id: `mid-tx-fee-${Date.now()}`,
+          signature_key: sig
+        }
+      })
+      assert.equal(settleRes.status, 200)
+
+      const settledIncome = store.incomes.find((i) => String(i.description || '').includes(firstOrder.order_number))
+      assert.ok(settledIncome)
+      assert.equal(settledIncome.amount, 250000)
+
+      const overviewRes = await request('/admin/pricing/overview', { token: 'demo-token-admin' })
+      assert.equal(overviewRes.status, 200)
+      assert.equal(overviewRes.data.data.platform_fee_config.ticketing_admin_fee_percent, 2.5)
+      assert.ok(overviewRes.data.data.stats.total_platform_fee_idr >= 12500)
+    } finally {
+      env.midtransServerKey = prevKey
+      await request('/admin/pricing/platform-fee', {
+        method: 'PATCH',
+        token: 'demo-token-admin',
+        body: { ticketing_admin_fee_percent: 5 }
+      }).catch(() => {})
+    }
+  })
 })

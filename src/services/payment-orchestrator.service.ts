@@ -501,18 +501,31 @@ export async function createOrGetOrderSnapSession(orderId: string, user: any, { 
       : order.order_number
   const qty = Math.max(1, Number(order.quantity || 1))
   const ticketName = tickets[0]?.ticket_type || 'Tiket Event'
+  const subtotalAmt = Math.round(Number(order.subtotal ?? order.total ?? 0))
+  const feeAmt = Math.round(Number(order.platform_fee || 0))
+  const unitTicketPrice = Math.round(subtotalAmt / qty)
+  const itemDetails: Array<{ id: string; price: number; quantity: number; name: string }> = [
+    {
+      id: String(order.ticket_type_id || order.id).slice(0, 50),
+      price: unitTicketPrice,
+      quantity: qty,
+      name: `${evt?.title || 'TERRA Event'} - ${ticketName}`.slice(0, 50)
+    }
+  ]
+  if (feeAmt > 0) {
+    const pctLabel = Number(order.platform_fee_percent || 0)
+    itemDetails.push({
+      id: 'PLATFORM-ADMIN-FEE',
+      price: feeAmt,
+      quantity: 1,
+      name: `Biaya Admin Platform${pctLabel ? ` (${pctLabel}%)` : ''}`.slice(0, 50)
+    })
+  }
 
   const snap = await createMidtransSnapTransaction({
     midtransOrderId,
     grossAmount: Number(order.total),
-    itemDetails: [
-      {
-        id: String(order.ticket_type_id || order.id).slice(0, 50),
-        price: Math.round(Number(order.total) / qty),
-        quantity: qty,
-        name: `${evt?.title || 'TERRA Event'} - ${ticketName}`.slice(0, 50)
-      }
-    ],
+    itemDetails,
     customerDetails: {
       first_name: tickets[0]?.participant_name || attendee?.full_name || user?.full_name,
       email: attendee?.email || user?.email,

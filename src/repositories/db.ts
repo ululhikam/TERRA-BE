@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { prisma, isDatabaseConfigured, runTransaction } from '../config/prisma.js'
-import { store, MODULE_CATALOG, slugify } from './store.js'
+import { store, MODULE_CATALOG, slugify, computeTicketingPlatformFee } from './store.js'
 import * as pricingDb from './pricing.db.js'
 import {
   generateOrderNumber,
@@ -1993,8 +1993,10 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
     }
   }
 
-  const subtotal = Number(tkt.price) * quantity
-  const isFree = Number(tkt.price) === 0
+  const feePercent = await pricingDb.getTicketingAdminFeePercent()
+  const feeCalc = computeTicketingPlatformFee(Number(tkt.price) * quantity, feePercent)
+  const subtotal = feeCalc.subtotal
+  const isFree = feeCalc.subtotal === 0
   const orderStatus = isFree ? 'Confirmed' : 'Pending'
   const paymentStatus = isFree ? 'Not Required' : 'Pending'
   const registrationStatus = isFree ? 'Confirmed' : 'Pending'
@@ -2043,7 +2045,9 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
         ticket_type_id,
         quantity,
         subtotal,
-        total: subtotal,
+        platform_fee_percent: feeCalc.platform_fee_percent,
+        platform_fee: feeCalc.platform_fee,
+        total: feeCalc.total,
         currency: tkt.currency,
         order_status: orderStatus,
         payment_status: paymentStatus,
@@ -2425,7 +2429,7 @@ export async function settleOrderFromGateway(orderId: string, gatewayInfo: Recor
         event_id: order.event_id,
         category: 'Penjualan Tiket',
         description: `Pembayaran Midtrans (${order.order_number})`,
-        amount: Number(order.total),
+        amount: Number(order.subtotal ?? order.total),
         currency: order.currency || 'IDR',
         date: paidDateStr,
         created_by: 'midtrans-gateway'
@@ -2455,7 +2459,7 @@ export async function settleOrderFromGateway(orderId: string, gatewayInfo: Recor
 
   const result = await runTransaction(async (tx) => {
     const lockedRows: any[] = await tx.$queryRaw`
-      SELECT id, order_number, event_id, customer_id, order_status, payment_status, total, currency, payment_metadata
+      SELECT id, order_number, event_id, customer_id, order_status, payment_status, subtotal, total, currency, payment_metadata
       FROM orders
       WHERE id = ${orderId}
       FOR UPDATE
@@ -2510,7 +2514,7 @@ export async function settleOrderFromGateway(orderId: string, gatewayInfo: Recor
           event_id: locked.event_id,
           category: 'Penjualan Tiket',
           description: `Pembayaran Midtrans (${locked.order_number})`,
-          amount: Number(locked.total),
+          amount: Number(locked.subtotal ?? locked.total),
           currency: locked.currency || 'IDR',
           date: paidDateStr,
           created_by: 'midtrans-gateway'
@@ -3527,7 +3531,8 @@ export async function listMarketplaceEvents({
     const total = list.length
     const total_pages = Math.max(1, Math.ceil(total / l))
     const items = list.slice((p - 1) * l, p * l)
-    return { items, meta: { page: p, limit: l, total, total_pages } }
+    const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
+    return { items, meta: { page: p, limit: l, total, total_pages, platform_fee_percent } }
   }
 
   const where = {
@@ -3581,9 +3586,10 @@ export async function listMarketplaceEvents({
     )
     const total = formatted.length
     const total_pages = Math.max(1, Math.ceil(total / l))
+    const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
     return {
       items: formatted.slice((p - 1) * l, p * l),
-      meta: { page: p, limit: l, total, total_pages }
+      meta: { page: p, limit: l, total, total_pages, platform_fee_percent }
     }
   }
 
@@ -3598,9 +3604,10 @@ export async function listMarketplaceEvents({
     })
   ])
   const total_pages = Math.max(1, Math.ceil(total / l))
+  const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
   return {
     items: rows.map((evt) => ({ ...formatPrismaEvent(evt), ticket_types: evt.ticketTypes })),
-    meta: { page: p, limit: l, total, total_pages }
+    meta: { page: p, limit: l, total, total_pages, platform_fee_percent }
   }
 }
 
@@ -3721,12 +3728,14 @@ export async function getPublicEventBySlugOrId(slug) {
         location_name: s.location_name,
         poster_url: s.poster_url
       }))
+    const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
     return {
       ...evt,
       organization: store.organizations.find((o) => o.id === evt.organization_id) || null,
       ticket_types: store.ticketTypes.filter((t) => t.event_id === evt.id && t.status !== 'Disabled'),
       schedules: store.schedules.filter((s) => s.event_id === evt.id && s.visibility === 'public'),
-      sub_events: subEvents
+      sub_events: subEvents,
+      platform_fee_percent
     }
   }
 
@@ -3764,11 +3773,13 @@ export async function getPublicEventBySlugOrId(slug) {
     },
     orderBy: { start_at: 'asc' }
   })
+  const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
   return {
     ...formatPrismaEvent(evt),
     ticket_types: evt.ticketTypes,
     schedules: evt.schedules,
-    sub_events: subEvents
+    sub_events: subEvents,
+    platform_fee_percent
   }
 }
 

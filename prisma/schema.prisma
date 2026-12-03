@@ -369,10 +369,12 @@ model Order {
   event_id       String
   customer_id    String?
   ticket_type_id String?
-  quantity       Int      @default(1)
-  subtotal       Float    @default(0)
-  total          Float    @default(0)
-  currency       String   @default("IDR")
+  quantity             Int      @default(1)
+  subtotal             Float    @default(0)
+  platform_fee_percent Float    @default(0)
+  platform_fee         Float    @default(0)
+  total                Float    @default(0)
+  currency             String   @default("IDR")
   order_status         String    @default("Confirmed")
   payment_status       String    @default("Paid")
   payment_method       String    @default("midtrans_snap")
@@ -970,4 +972,14 @@ model SystemErrorLog {
   @@index([error_code])
   @@index([created_at])
   @@map("system_error_logs")
+}
+
+model PlatformSetting {
+  key        String   @id
+  value      Json     @default("{}")
+  updated_by String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@map("platform_settings")
 }

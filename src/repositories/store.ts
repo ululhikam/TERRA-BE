@@ -8,6 +8,24 @@ import {
 } from '../utils/crypto.js'
 import { parseTicketQrPayload } from '../utils/qrcode.js'
 
+export const DEFAULT_TICKETING_ADMIN_FEE_PERCENT = 5
+
+export function computeTicketingPlatformFee(subtotal: number, feePercent: number) {
+  const safeSubtotal = Math.max(0, Math.round(Number(subtotal || 0)))
+  if (safeSubtotal <= 0) {
+    return { subtotal: 0, platform_fee_percent: 0, platform_fee: 0, total: 0 }
+  }
+  const safePct = Math.min(50, Math.max(0, Number(feePercent || 0)))
+  const roundedPct = Number(safePct.toFixed(2))
+  const platformFee = Math.round((safeSubtotal * roundedPct) / 100)
+  return {
+    subtotal: safeSubtotal,
+    platform_fee_percent: roundedPct,
+    platform_fee: platformFee,
+    total: safeSubtotal + platformFee
+  }
+}
+
 export const MODULE_CATALOG = [
   { key: 'event_profile', name: 'Event Profile', isCore: true, dependsOn: [] },
   { key: 'timeline', name: 'Project Timeline', isCore: false, dependsOn: ['event_profile'] },
@@ -65,6 +83,7 @@ class BackendStore {
   paymentEvents: any[]
   emailOutbox: any[]
   systemErrorLogs: any[]
+  platformSettings: Record<string, any>
 
   constructor() {
     this.reset()
@@ -663,6 +682,8 @@ class BackendStore {
         event_id: 'evt-1',
         customer_id: 'usr-customer',
         subtotal: 0,
+        platform_fee_percent: 0,
+        platform_fee: 0,
         total: 0,
         currency: 'IDR',
         order_status: 'Confirmed',
@@ -1060,6 +1081,9 @@ class BackendStore {
     this.paymentAttempts = []
     this.paymentEvents = []
     this.systemErrorLogs = []
+    this.platformSettings = {
+      ticketing_admin_fee_percent: DEFAULT_TICKETING_ADMIN_FEE_PERCENT
+    }
   }
 
   getEvent(eventId) {
@@ -1212,8 +1236,11 @@ class BackendStore {
       tkt.status = 'Sold Out'
     }
 
-    const subtotal = Number(tkt.price) * quantity
-    const isFree = Number(tkt.price) === 0
+    const feeCalc = computeTicketingPlatformFee(
+      Number(tkt.price) * quantity,
+      Number(this.platformSettings?.ticketing_admin_fee_percent ?? DEFAULT_TICKETING_ADMIN_FEE_PERCENT)
+    )
+    const isFree = feeCalc.subtotal === 0
     const orderStatus = isFree ? 'Confirmed' : 'Pending'
     const paymentStatus = isFree ? 'Not Required' : 'Pending'
     const registrationStatus = isFree ? 'Confirmed' : 'Pending'
@@ -1226,8 +1253,10 @@ class BackendStore {
       customer_id,
       ticket_type_id,
       quantity,
-      subtotal,
-      total: subtotal,
+      subtotal: feeCalc.subtotal,
+      platform_fee_percent: feeCalc.platform_fee_percent,
+      platform_fee: feeCalc.platform_fee,
+      total: feeCalc.total,
       currency: tkt.currency,
       order_status: orderStatus,
       payment_status: paymentStatus,

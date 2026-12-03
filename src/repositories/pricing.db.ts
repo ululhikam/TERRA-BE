@@ -2,7 +2,70 @@ import crypto from 'node:crypto'
 import { prisma, isDatabaseConfigured, runTransaction } from '../config/prisma.js'
 import { env } from '../config/env.js'
 import { AppError } from '../utils/response.js'
-import { store } from './store.js'
+import { store, DEFAULT_TICKETING_ADMIN_FEE_PERCENT, computeTicketingPlatformFee } from './store.js'
+
+export { DEFAULT_TICKETING_ADMIN_FEE_PERCENT, computeTicketingPlatformFee }
+
+export async function getTicketingAdminFeePercent(): Promise<number> {
+  if (!usePrisma()) {
+    const raw = Number(store.platformSettings?.ticketing_admin_fee_percent ?? DEFAULT_TICKETING_ADMIN_FEE_PERCENT)
+    return Number.isFinite(raw) ? Math.min(50, Math.max(0, Number(raw.toFixed(2)))) : DEFAULT_TICKETING_ADMIN_FEE_PERCENT
+  }
+  try {
+    const row = await prisma.platformSetting.findUnique({ where: { key: 'ticketing_admin_fee_percent' } })
+    const pct = (row?.value as any)?.percent
+    if (typeof pct === 'number' && Number.isFinite(pct)) {
+      return Math.min(50, Math.max(0, Number(pct.toFixed(2))))
+    }
+  } catch {
+    // Fallback safely if table is migrating
+  }
+  return DEFAULT_TICKETING_ADMIN_FEE_PERCENT
+}
+
+export async function adminUpdateTicketingAdminFeePercent(percent: number, adminUser: any) {
+  const numeric = Number(percent)
+  if (!Number.isFinite(numeric) || numeric < 0 || numeric > 50) {
+    throw new AppError('Persentase biaya admin platform harus di antara 0% sampai 50%.', 422, 'INVALID_FEE_PERCENT')
+  }
+  const nextPct = Number(numeric.toFixed(2))
+  const prevPct = await getTicketingAdminFeePercent()
+
+  if (!usePrisma()) {
+    store.platformSettings = {
+      ...(store.platformSettings || {}),
+      ticketing_admin_fee_percent: nextPct
+    }
+  } else {
+    await prisma.platformSetting.upsert({
+      where: { key: 'ticketing_admin_fee_percent' },
+      update: {
+        value: { percent: nextPct },
+        updated_by: adminUser?.id || null
+      },
+      create: {
+        key: 'ticketing_admin_fee_percent',
+        value: { percent: nextPct },
+        updated_by: adminUser?.id || null
+      }
+    })
+  }
+
+  await recordBillingAudit({
+    actor_id: adminUser?.id || null,
+    actor_role: 'admin',
+    action: 'UPDATE_TICKETING_ADMIN_FEE',
+    from_plan: `${prevPct}%`,
+    to_plan: `${nextPct}%`,
+    details: { previous_percent: prevPct, new_percent: nextPct }
+  })
+
+  return {
+    ticketing_admin_fee_percent: nextPct,
+    previous_percent: prevPct,
+    updated_at: new Date().toISOString()
+  }
+}
 
 const usePrisma = () => Boolean(isDatabaseConfigured && prisma)
 
@@ -120,6 +183,7 @@ export async function getPlanByCode(_code?: string) {
 }
 
 export async function listPublicPricingCatalog() {
+  const ticketingAdminFeePercent = await getTicketingAdminFeePercent()
   if (!usePrisma()) {
     return {
       plans: [store.pricingPlans[0] || SINGLE_MONTHLY_PLAN],
@@ -127,7 +191,8 @@ export async function listPublicPricingCatalog() {
       promos: [],
       payment_methods: ['midtrans_snap'],
       manual_payment_enabled: false,
-      subscription_duration_days: SUBSCRIPTION_DURATION_DAYS
+      subscription_duration_days: SUBSCRIPTION_DURATION_DAYS,
+      ticketing_admin_fee_percent: ticketingAdminFeePercent
     }
   }
 
@@ -184,7 +249,8 @@ export async function listPublicPricingCatalog() {
     promos: [],
     payment_methods: ['midtrans_snap'],
     manual_payment_enabled: false,
-    subscription_duration_days: SUBSCRIPTION_DURATION_DAYS
+    subscription_duration_days: SUBSCRIPTION_DURATION_DAYS,
+    ticketing_admin_fee_percent: ticketingAdminFeePercent
   }
 }
 
@@ -1040,8 +1106,15 @@ export async function listOrganizerBillingHistory(user, orgIds = []) {
 }
 
 export async function getAdminPricingOverview() {
+  const ticketingAdminFeePercent = await getTicketingAdminFeePercent()
   if (!usePrisma()) {
     const paidTxs = store.billingTransactions.filter((t) => t.status === 'Paid')
+    const paidTicketOrders = store.orders.filter(
+      (o) =>
+        ['Paid', 'Verified'].includes(o.payment_status) &&
+        o.order_status !== 'Cancelled' &&
+        Number(o.total || 0) > 0
+    )
     return {
       plans: store.pricingPlans.sort((a, b) => a.sort_order - b.sort_order),
       bundles: store.bundlePackages,
@@ -1049,17 +1122,22 @@ export async function getAdminPricingOverview() {
       transactions: store.billingTransactions,
       subscriptions: store.eventSubscriptions,
       audit_logs: store.billingAuditLogs,
+      platform_fee_config: {
+        ticketing_admin_fee_percent: ticketingAdminFeePercent
+      },
       stats: {
         total_paid_revenue_idr: paidTxs.reduce((s, t) => s + Number(t.final_amount_idr || 0), 0),
         paid_transactions_count: paidTxs.length,
         waiting_verification_count: store.billingTransactions.filter((t) =>
           ['Pending', 'Waiting Verification'].includes(t.status)
-        ).length
+        ).length,
+        total_platform_fee_idr: paidTicketOrders.reduce((s, o) => s + Number(o.platform_fee || 0), 0),
+        paid_ticket_orders_count: paidTicketOrders.length
       }
     }
   }
 
-  const [plans, bundles, promos, transactions, subscriptions, auditLogs] = await Promise.all([
+  const [plans, bundles, promos, transactions, subscriptions, auditLogs, ticketFeeAgg] = await Promise.all([
     prisma.pricingPlan.findMany({ orderBy: { sort_order: 'asc' } }),
     prisma.bundlePackage.findMany({ orderBy: { bundle_price_idr: 'asc' } }),
     prisma.promoCode.findMany({ orderBy: { created_at: 'desc' } }),
@@ -1078,7 +1156,18 @@ export async function getAdminPricingOverview() {
       },
       orderBy: { updated_at: 'desc' }
     }),
-    prisma.billingAuditLog.findMany({ orderBy: { created_at: 'desc' }, take: 80 })
+    prisma.billingAuditLog.findMany({ orderBy: { created_at: 'desc' }, take: 80 }),
+    prisma.order
+      .aggregate({
+        where: {
+          payment_status: { in: ['Paid', 'Verified'] },
+          order_status: { not: 'Cancelled' },
+          total: { gt: 0 }
+        },
+        _sum: { platform_fee: true },
+        _count: { _all: true }
+      })
+      .catch(() => ({ _sum: { platform_fee: 0 }, _count: { _all: 0 } }))
   ])
 
   const paidTxs = transactions.filter((t) => t.status === 'Paid')
@@ -1089,12 +1178,17 @@ export async function getAdminPricingOverview() {
     transactions,
     subscriptions,
     audit_logs: auditLogs,
+    platform_fee_config: {
+      ticketing_admin_fee_percent: ticketingAdminFeePercent
+    },
     stats: {
       total_paid_revenue_idr: paidTxs.reduce((s, t) => s + Number(t.final_amount_idr || 0), 0),
       paid_transactions_count: paidTxs.length,
       waiting_verification_count: transactions.filter((t) =>
         ['Pending', 'Waiting Verification'].includes(t.status)
-      ).length
+      ).length,
+      total_platform_fee_idr: Math.round(Number(ticketFeeAgg?._sum?.platform_fee || 0)),
+      paid_ticket_orders_count: Number(ticketFeeAgg?._count?._all || 0)
     }
   }
 }

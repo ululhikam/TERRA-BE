@@ -557,3 +557,11 @@ export const adminSystemLogBulkUpdateSchema = z.object({
   status: z.enum(['open', 'investigating', 'resolved', 'ignored']),
   admin_notes: z.string().trim().max(2000).nullish()
 })
+
+export const adminPlatformFeeUpdateSchema = z.object({
+  ticketing_admin_fee_percent: z.coerce
+    .number({ invalid_type_error: 'Persentase biaya admin harus berupa angka.' })
+    .finite('Persentase biaya admin harus valid.')
+    .min(0, 'Persentase biaya admin minimal 0%.')
+    .max(50, 'Persentase biaya admin maksimal 50%.')
+})

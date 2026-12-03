@@ -5,6 +5,7 @@ import { validateBody } from '../middleware/validate.middleware.js'
 import {
   adminCreateOrganizerSchema,
   adminPlanUpdateSchema,
+  adminPlatformFeeUpdateSchema,
   adminSystemLogBulkUpdateSchema,
   adminSystemLogUpdateSchema,
   adminUpdateSubscriptionSchema,
@@ -190,6 +191,18 @@ router.patch('/admin/system-logs/:id', validateBody(adminSystemLogUpdateSchema),
 // ---------------- PLATFORM ADMIN PRICING & BILLING ----------------
 router.get('/admin/pricing/overview', asyncHandler(async (_req, res) => {
   return sendSuccess(res, await pricingDb.getAdminPricingOverview())
+}))
+
+router.patch('/admin/pricing/platform-fee', validateBody(adminPlatformFeeUpdateSchema), asyncHandler(async (req, res) => {
+  const result = await pricingDb.adminUpdateTicketingAdminFeePercent(
+    req.validatedBody.ticketing_admin_fee_percent,
+    req.user
+  )
+  return sendSuccess(
+    res,
+    result,
+    `Biaya admin platform tiketing diperbarui menjadi ${result.ticketing_admin_fee_percent}%.`
+  )
 }))
 
 router.patch('/admin/pricing/plans/:code', validateBody(adminPlanUpdateSchema), asyncHandler(async (req, res) => {
