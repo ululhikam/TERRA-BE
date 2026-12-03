@@ -1311,6 +1311,276 @@ export async function adminCreatePromo(payload) {
   })
 }
 
+export async function adminCreatePricingPlan(payload: Record<string, any>, adminUser: any) {
+  const code = String(payload.code).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_')
+  if (!usePrisma()) {
+    if (store.pricingPlans.some((p) => p.code === code)) {
+      throw new AppError(`Kode paket "${code}" sudah ada.`, 409, 'PLAN_EXISTS')
+    }
+    const created = {
+      id: 'plan-' + Date.now(),
+      code,
+      name: payload.name,
+      tagline: payload.tagline || null,
+      description: payload.description || null,
+      price_idr: Number(payload.price_idr || 0),
+      billing_model: 'per_event',
+      is_popular: false,
+      is_active: payload.is_active !== false,
+      sort_order: store.pricingPlans.length + 1,
+      max_active_events: Number(payload.max_active_events || 1),
+      max_participants: Number(payload.max_participants || 100),
+      max_team_members: Number(payload.max_team_members || 3),
+      max_storage_mb: Number(payload.max_storage_mb || 100),
+      allowed_modules: ALL_MODULES,
+      features: [],
+      trial_days: Number(payload.trial_days || 0),
+      early_access_price_idr: null,
+      early_access_limit: 0,
+      community_discount_pct: Number(payload.community_discount_pct || 0),
+      allow_downgrade: true
+    }
+    store.pricingPlans.push(created)
+    await recordBillingAudit({ actor_id: adminUser?.id, actor_role: 'admin', action: 'PRICING_PLAN_CREATED', to_plan: code })
+    return created
+  }
+
+  const existing = await prisma.pricingPlan.findUnique({ where: { code } })
+  if (existing) throw new AppError(`Kode paket "${code}" sudah ada.`, 409, 'PLAN_EXISTS')
+  const count = await prisma.pricingPlan.count()
+  const created = await prisma.pricingPlan.create({
+    data: {
+      code,
+      name: payload.name,
+      tagline: payload.tagline || null,
+      description: payload.description || null,
+      price_idr: Number(payload.price_idr || 0),
+      billing_model: 'per_event',
+      is_active: payload.is_active !== false,
+      sort_order: count + 1,
+      max_active_events: Number(payload.max_active_events || 1),
+      max_participants: Number(payload.max_participants || 100),
+      max_team_members: Number(payload.max_team_members || 3),
+      max_storage_mb: Number(payload.max_storage_mb || 100),
+      allowed_modules: ALL_MODULES,
+      features: [],
+      trial_days: Number(payload.trial_days || 0),
+      community_discount_pct: Number(payload.community_discount_pct || 0)
+    }
+  })
+  await recordBillingAudit({ actor_id: adminUser?.id, actor_role: 'admin', action: 'PRICING_PLAN_CREATED', to_plan: code })
+  return created
+}
+
+export async function adminDeletePricingPlan(code: string, adminUser: any) {
+  if (code === SINGLE_MONTHLY_PLAN.code) {
+    throw new AppError('Paket utama TERRA Studio Subscribe tidak dapat dihapus.', 400, 'PROTECTED_PLAN')
+  }
+  if (!usePrisma()) {
+    const idx = store.pricingPlans.findIndex((p) => p.code === code)
+    if (idx === -1) throw new AppError('Paket tidak ditemukan.', 404, 'PLAN_NOT_FOUND')
+    store.pricingPlans.splice(idx, 1)
+    await recordBillingAudit({ actor_id: adminUser?.id, actor_role: 'admin', action: 'PRICING_PLAN_DELETED', from_plan: code })
+    return { code }
+  }
+  const existing = await prisma.pricingPlan.findUnique({ where: { code } })
+  if (!existing) throw new AppError('Paket tidak ditemukan.', 404, 'PLAN_NOT_FOUND')
+  await prisma.pricingPlan.delete({ where: { code } })
+  await recordBillingAudit({ actor_id: adminUser?.id, actor_role: 'admin', action: 'PRICING_PLAN_DELETED', from_plan: code })
+  return { code }
+}
+
+export async function adminUpdateBundle(id: string, patch: Record<string, any>) {
+  if (!usePrisma()) {
+    const target = store.bundlePackages.find((b) => b.id === id)
+    if (!target) throw new AppError('Bundle tidak ditemukan.', 404, 'BUNDLE_NOT_FOUND')
+    Object.assign(target, patch)
+    return target
+  }
+  const existing = await prisma.bundlePackage.findUnique({ where: { id } })
+  if (!existing) throw new AppError('Bundle tidak ditemukan.', 404, 'BUNDLE_NOT_FOUND')
+  return prisma.bundlePackage.update({
+    where: { id },
+    data: {
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.plan_code !== undefined ? { plan_code: patch.plan_code } : {}),
+      ...(patch.event_quota !== undefined ? { event_quota: Number(patch.event_quota) } : {}),
+      ...(patch.bundle_price_idr !== undefined ? { bundle_price_idr: Number(patch.bundle_price_idr) } : {}),
+      ...(patch.description !== undefined ? { description: patch.description || null } : {}),
+      ...(patch.is_active !== undefined ? { is_active: Boolean(patch.is_active) } : {})
+    }
+  })
+}
+
+export async function adminDeleteBundle(id: string) {
+  if (!usePrisma()) {
+    const idx = store.bundlePackages.findIndex((b) => b.id === id)
+    if (idx === -1) throw new AppError('Bundle tidak ditemukan.', 404, 'BUNDLE_NOT_FOUND')
+    store.bundlePackages.splice(idx, 1)
+    return { id }
+  }
+  const existing = await prisma.bundlePackage.findUnique({ where: { id } })
+  if (!existing) throw new AppError('Bundle tidak ditemukan.', 404, 'BUNDLE_NOT_FOUND')
+  await prisma.bundlePackage.delete({ where: { id } })
+  return { id }
+}
+
+export async function adminUpdatePromo(id: string, patch: Record<string, any>) {
+  if (!usePrisma()) {
+    const target = store.promoCodes.find((p) => p.id === id)
+    if (!target) throw new AppError('Kode promo tidak ditemukan.', 404, 'PROMO_NOT_FOUND')
+    Object.assign(target, patch, patch.code ? { code: String(patch.code).trim().toUpperCase() } : {})
+    return target
+  }
+  const existing = await prisma.promoCode.findUnique({ where: { id } })
+  if (!existing) throw new AppError('Kode promo tidak ditemukan.', 404, 'PROMO_NOT_FOUND')
+  return prisma.promoCode.update({
+    where: { id },
+    data: {
+      ...(patch.code !== undefined ? { code: String(patch.code).trim().toUpperCase() } : {}),
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.promo_type !== undefined ? { promo_type: patch.promo_type } : {}),
+      ...(patch.discount_type !== undefined ? { discount_type: patch.discount_type } : {}),
+      ...(patch.discount_value !== undefined ? { discount_value: Number(patch.discount_value) } : {}),
+      ...(patch.max_redemptions !== undefined
+        ? { max_redemptions: patch.max_redemptions ? Number(patch.max_redemptions) : null }
+        : {}),
+      ...(patch.is_active !== undefined ? { is_active: Boolean(patch.is_active) } : {})
+    }
+  })
+}
+
+export async function adminDeletePromo(id: string) {
+  if (!usePrisma()) {
+    const idx = store.promoCodes.findIndex((p) => p.id === id)
+    if (idx === -1) throw new AppError('Kode promo tidak ditemukan.', 404, 'PROMO_NOT_FOUND')
+    store.promoCodes.splice(idx, 1)
+    return { id }
+  }
+  const existing = await prisma.promoCode.findUnique({ where: { id } })
+  if (!existing) throw new AppError('Kode promo tidak ditemukan.', 404, 'PROMO_NOT_FOUND')
+  await prisma.promoCode.delete({ where: { id } })
+  return { id }
+}
+
+export async function adminCreateBillingTransaction(payload: Record<string, any>, adminUser: any) {
+  const invoiceNumber = generateInvoiceNumber()
+  const finalAmount = Math.max(0, Number(payload.final_amount_idr || 0))
+  const status = payload.status || 'Paid'
+  const paidAt = status === 'Paid' ? new Date() : null
+
+  if (!usePrisma()) {
+    const org = store.organizations.find((o) => o.id === payload.organization_id)
+    if (!org) throw new AppError('Organisasi tidak ditemukan.', 404, 'ORG_NOT_FOUND')
+    const organizerId = payload.organizer_id || org.created_by || adminUser?.id || 'usr-organizer'
+    const tx = {
+      id: 'btx-' + Date.now(),
+      invoice_number: invoiceNumber,
+      organization_id: org.id,
+      organizer_id: organizerId,
+      event_id: null,
+      target_type: 'organizer_subscription',
+      plan_code: payload.plan_code || 'monthly_50k',
+      plan_name: payload.plan_name || 'TERRA Studio Subscribe',
+      final_amount_idr: finalAmount,
+      base_price_idr: finalAmount,
+      discount_idr: 0,
+      upgrade_credit_idr: 0,
+      status,
+      admin_notes: payload.admin_notes || null,
+      verified_by: status === 'Paid' ? adminUser?.id || null : null,
+      verified_at: paidAt ? paidAt.toISOString() : null,
+      paid_at: paidAt ? paidAt.toISOString() : null,
+      payment_method: 'admin_manual',
+      payment_provider: 'admin_console',
+      organization: { id: org.id, name: org.name, email: org.email },
+      created_at: new Date().toISOString()
+    }
+    store.billingTransactions.unshift(tx)
+    if (status === 'Paid' && organizerId) {
+      const orgUser = store.users.find((u) => u.id === organizerId && u.role === 'organizer')
+      if (orgUser) {
+        orgUser.subscription_plan = tx.plan_code
+        orgUser.subscription_status = 'active'
+        orgUser.subscription_expires_at = new Date(Date.now() + SUBSCRIPTION_DURATION_DAYS * 86400 * 1000).toISOString()
+      }
+    }
+    return tx
+  }
+
+  const org = await prisma.organization.findFirst({ where: { id: payload.organization_id, deleted_at: null } })
+  if (!org) throw new AppError('Organisasi tidak ditemukan.', 404, 'ORG_NOT_FOUND')
+  const organizerId = payload.organizer_id || org.created_by || adminUser?.id || org.id
+
+  const created = await prisma.billingTransaction.create({
+    data: {
+      invoice_number: invoiceNumber,
+      organization_id: org.id,
+      organizer_id: organizerId,
+      target_type: 'organizer_subscription',
+      plan_code: payload.plan_code || 'monthly_50k',
+      plan_name: payload.plan_name || 'TERRA Studio Subscribe',
+      base_price_idr: finalAmount,
+      final_amount_idr: finalAmount,
+      status,
+      admin_notes: payload.admin_notes || null,
+      verified_by: status === 'Paid' ? adminUser?.id || null : null,
+      verified_at: paidAt,
+      paid_at: paidAt,
+      payment_method: 'admin_manual',
+      payment_provider: 'admin_console'
+    },
+    include: {
+      organization: { select: { id: true, name: true, email: true } },
+      event: { select: { id: true, title: true } }
+    }
+  })
+
+  if (status === 'Paid' && organizerId) {
+    await prisma.organizer
+      .update({
+        where: { id: organizerId },
+        data: {
+          subscription_plan: created.plan_code,
+          subscription_status: 'active',
+          subscription_expires_at: new Date(Date.now() + SUBSCRIPTION_DURATION_DAYS * 86400 * 1000)
+        }
+      })
+      .catch(() => {})
+  }
+  await recordBillingAudit({
+    organization_id: org.id,
+    actor_id: adminUser?.id,
+    actor_role: 'admin',
+    action: 'ADMIN_BILLING_CREATED',
+    to_plan: created.plan_code,
+    details: { invoice_number: created.invoice_number, final_amount_idr: finalAmount, status }
+  })
+  return created
+}
+
+export async function adminDeleteBillingTransaction(txId: string, adminUser: any) {
+  if (!usePrisma()) {
+    const idx = store.billingTransactions.findIndex((t) => t.id === txId || t.invoice_number === txId)
+    if (idx === -1) throw new AppError('Transaksi billing tidak ditemukan.', 404, 'TX_NOT_FOUND')
+    store.billingTransactions.splice(idx, 1)
+    return { id: txId }
+  }
+  const existing = await prisma.billingTransaction.findFirst({
+    where: { OR: [{ id: txId }, { invoice_number: txId }] }
+  })
+  if (!existing) throw new AppError('Transaksi billing tidak ditemukan.', 404, 'TX_NOT_FOUND')
+  await prisma.billingTransaction.delete({ where: { id: existing.id } })
+  await recordBillingAudit({
+    organization_id: existing.organization_id,
+    actor_id: adminUser?.id,
+    actor_role: 'admin',
+    action: 'ADMIN_BILLING_DELETED',
+    details: { invoice_number: existing.invoice_number }
+  })
+  return { id: existing.id }
+}
+
 export async function findBillingTransactionByIdOrInvoice(identifier: string) {
   const raw = Array.isArray(identifier) ? identifier[identifier.length - 1] : identifier
   const clean = String(raw || '').trim()

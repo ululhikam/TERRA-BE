@@ -528,3 +528,43 @@ export async function bulkUpdateSystemErrorLogs(
   }
   return { updated_count }
 }
+
+export async function deleteSystemErrorLog(id: string) {
+  const key = String(id || '').trim()
+  if (usePrisma()) {
+    try {
+      const existing = await prisma.systemErrorLog.findFirst({
+        where: { OR: [{ id: key }, { ticket_code: key.toUpperCase() }] }
+      })
+      if (!existing) throw new AppError('Tiket log error tidak ditemukan.', 404, 'LOG_NOT_FOUND')
+      await prisma.systemErrorLog.delete({ where: { id: existing.id } })
+      return { id: existing.id, ticket_code: existing.ticket_code }
+    } catch (err) {
+      if (err instanceof AppError) throw err
+    }
+  }
+  const idx = (store.systemErrorLogs || []).findIndex(
+    (x) => x.id === key || String(x.ticket_code).toUpperCase() === key.toUpperCase()
+  )
+  if (idx === -1) throw new AppError('Tiket log error tidak ditemukan.', 404, 'LOG_NOT_FOUND')
+  const [removed] = store.systemErrorLogs.splice(idx, 1)
+  return { id: removed.id, ticket_code: removed.ticket_code }
+}
+
+export async function purgeResolvedSystemErrorLogs() {
+  if (usePrisma()) {
+    try {
+      const result = await prisma.systemErrorLog.deleteMany({
+        where: { status: { in: ['resolved', 'ignored'] } }
+      })
+      return { deleted_count: result.count }
+    } catch {
+      // Fallback to in-memory store
+    }
+  }
+  const before = (store.systemErrorLogs || []).length
+  store.systemErrorLogs = (store.systemErrorLogs || []).filter(
+    (x) => !['resolved', 'ignored'].includes(x.status)
+  )
+  return { deleted_count: before - store.systemErrorLogs.length }
+}

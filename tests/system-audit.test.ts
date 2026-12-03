@@ -628,3 +628,405 @@ describe('SYSTEM_AUDIT Security & Authorization Regression Suite', () => {
     }
   })
 })
+
+describe('Admin Console Full CRUD', () => {
+  it('supports CRUD operations and safety guards across Users, Orgs, Categories, Events, Pricing, Reports, Orders, and System Logs', async () => {
+    const adminToken = 'demo-token-admin'
+
+    // 1. Users CRUD + self-delete guard
+    const createUserRes = await request('/admin/users', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        full_name: 'Peserta CRUD Test',
+        email: 'crud-customer@terra.id',
+        phone: '081234500001',
+        password: 'Password123!',
+        role: 'customer'
+      }
+    })
+    assert.equal(createUserRes.status, 201)
+    const createdUserId = createUserRes.data.data.user.id
+    assert.ok(createdUserId)
+
+    const updateUserRes = await request(`/admin/users/${createdUserId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { full_name: 'Peserta CRUD Updated', is_suspended: true }
+    })
+    assert.equal(updateUserRes.status, 200)
+    assert.equal(updateUserRes.data.data.full_name, 'Peserta CRUD Updated')
+    assert.equal(updateUserRes.data.data.is_suspended, true)
+
+    const deleteUserRes = await request(`/admin/users/${createdUserId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteUserRes.status, 200)
+
+    const meRes = await request('/auth/me', { token: adminToken })
+    const adminSelfId = meRes.data?.data?.id || store.users.find((u) => u.role === 'admin')?.id
+    const selfDeleteRes = await request(`/admin/users/${adminSelfId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(selfDeleteRes.status, 400)
+
+    // 2. Organizations & Categories CRUD
+    const createOrgRes = await request('/admin/organizations', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Himpunan CRUD Test',
+        email: 'org-crud@terra.id',
+        verification_status: 'verified'
+      }
+    })
+    assert.equal(createOrgRes.status, 201)
+    const orgId = createOrgRes.data.data.id
+
+    const patchOrgRes = await request(`/admin/organizations/${orgId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { name: 'Himpunan CRUD Edited' }
+    })
+    assert.equal(patchOrgRes.status, 200)
+    assert.equal(patchOrgRes.data.data.name, 'Himpunan CRUD Edited')
+
+    const deleteOrgRes = await request(`/admin/organizations/${orgId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteOrgRes.status, 200)
+
+    const createCatRes = await request('/admin/categories', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Workshop CRUD', slug: 'workshop-crud', icon: 'sparkles' }
+    })
+    assert.equal(createCatRes.status, 201)
+    const catId = createCatRes.data.data.id
+
+    const patchCatRes = await request(`/admin/categories/${catId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { name: 'Workshop CRUD Edited' }
+    })
+    assert.equal(patchCatRes.status, 200)
+    assert.equal(patchCatRes.data.data.name, 'Workshop CRUD Edited')
+
+    const deleteCatRes = await request(`/admin/categories/${catId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteCatRes.status, 200)
+
+    // 3. Events CRUD + Unpublish
+    const baseOrgId = store.organizations[0]?.id
+    const baseCatId = store.categories[0]?.id
+    assert.ok(baseOrgId)
+    const createEventRes = await request('/admin/events', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        organization_id: baseOrgId,
+        category_id: baseCatId,
+        title: 'Event CRUD Test 2026',
+        location_type: 'offline',
+        location_name: 'Auditorium Utama',
+        start_at: '2026-12-20T09:00:00+07:00',
+        end_at: '2026-12-20T17:00:00+07:00',
+        capacity: 300,
+        publication_status: 'Published'
+      }
+    })
+    assert.equal(createEventRes.status, 201)
+    const eventId = createEventRes.data.data.id
+    assert.equal(createEventRes.data.data.publication_status, 'Published')
+
+    const patchEventRes = await request(`/admin/events/${eventId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { title: 'Event CRUD Updated 2026' }
+    })
+    assert.equal(patchEventRes.status, 200)
+    assert.equal(patchEventRes.data.data.title, 'Event CRUD Updated 2026')
+
+    const unpublishRes = await request(`/admin/events/${eventId}/unpublish`, {
+      method: 'POST',
+      token: adminToken
+    })
+    assert.equal(unpublishRes.status, 200)
+    assert.equal(unpublishRes.data.data.publication_status, 'Unpublished')
+
+    const deleteEventRes = await request(`/admin/events/${eventId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteEventRes.status, 200)
+
+    // 4. Plans, Promos, Bundles, and Billing Transactions CRUD
+    const createPlanRes = await request('/admin/pricing/plans', {
+      method: 'POST',
+      token: adminToken,
+      body: { code: 'vip_test_plan', name: 'VIP Test Plan', price_idr: 99000 }
+    })
+    assert.equal(createPlanRes.status, 201)
+
+    const deletePlanRes = await request('/admin/pricing/plans/vip_test_plan', {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deletePlanRes.status, 200)
+
+    const deleteDefaultPlanRes = await request('/admin/pricing/plans/monthly_50k', {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteDefaultPlanRes.status, 400)
+
+    const createPromoRes = await request('/admin/pricing/promos', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        code: 'CRUDPROMO20',
+        name: 'Promo CRUD Test',
+        promo_type: 'promo',
+        discount_type: 'percent',
+        discount_value: 20
+      }
+    })
+    assert.equal(createPromoRes.status, 201)
+    const promoId = createPromoRes.data.data.id
+
+    const patchPromoRes = await request(`/admin/pricing/promos/${promoId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { discount_value: 35, is_active: false }
+    })
+    assert.equal(patchPromoRes.status, 200)
+    assert.equal(patchPromoRes.data.data.discount_value, 35)
+
+    const deletePromoRes = await request(`/admin/pricing/promos/${promoId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deletePromoRes.status, 200)
+
+    const createBundleRes = await request('/admin/pricing/bundles', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        code: 'bundle-crud-3',
+        name: 'Bundle CRUD 3x',
+        plan_code: 'pro',
+        event_quota: 3,
+        bundle_price_idr: 150000
+      }
+    })
+    assert.equal(createBundleRes.status, 201)
+    const bundleId = createBundleRes.data.data.id
+
+    const patchBundleRes = await request(`/admin/pricing/bundles/${bundleId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { bundle_price_idr: 175000 }
+    })
+    assert.equal(patchBundleRes.status, 200)
+    assert.equal(patchBundleRes.data.data.bundle_price_idr, 175000)
+
+    const deleteBundleRes = await request(`/admin/pricing/bundles/${bundleId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteBundleRes.status, 200)
+
+    const createTxRes = await request('/admin/billing/transactions', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        organization_id: baseOrgId,
+        plan_code: 'monthly_50k',
+        plan_name: 'TERRA Studio Subscribe',
+        final_amount_idr: 50000,
+        status: 'Paid',
+        admin_notes: 'Manual billing CRUD test'
+      }
+    })
+    assert.equal(createTxRes.status, 201)
+    const txId = createTxRes.data.data.id
+
+    const deleteTxRes = await request(`/admin/billing/transactions/${txId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteTxRes.status, 200)
+
+    // 5. Reports & Global Orders CRUD
+    const targetEvent = store.events.find((e) => !e.deleted_at)
+    assert.ok(targetEvent)
+    const createReportRes = await request('/admin/reports', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        event_id: targetEvent.id,
+        reason: 'Indikasi Duplikat',
+        description: 'Dibuat via test CRUD admin',
+        status: 'open'
+      }
+    })
+    assert.equal(createReportRes.status, 201)
+    const reportId = createReportRes.data.data.id
+
+    const patchReportRes = await request(`/admin/reports/${reportId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'resolved' }
+    })
+    assert.equal(patchReportRes.status, 200)
+    assert.equal(patchReportRes.data.data.status, 'resolved')
+
+    const deleteReportRes = await request(`/admin/reports/${reportId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteReportRes.status, 200)
+
+    const targetTicket =
+      store.ticketTypes.find((t) => t.event_id === targetEvent.id && Number(t.price) > 0 && Number(t.quantity) - Number(t.sold_quantity || 0) > 1) ||
+      store.ticketTypes.find((t) => Number(t.price) > 0 && Number(t.quantity) - Number(t.sold_quantity || 0) > 1) ||
+      store.ticketTypes[0]
+    assert.ok(targetTicket)
+    const createOrderRes = await request('/admin/orders', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        event_id: targetTicket.event_id,
+        ticket_type_id: targetTicket.id,
+        quantity: 1,
+        attendee: {
+          full_name: 'Pembeli Admin CRUD',
+          email: 'buyer-admin-crud@terra.id',
+          phone: '081234560009'
+        },
+        mark_paid: false
+      }
+    })
+    assert.equal(createOrderRes.status, 201)
+    const orderId = createOrderRes.data.data.id
+
+    const markPaidOrderRes = await request(`/admin/orders/${orderId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { action: 'mark_paid' }
+    })
+    assert.equal(markPaidOrderRes.status, 200)
+    assert.ok(['Paid', 'Verified'].includes(markPaidOrderRes.data.data.payment_status))
+    assert.equal(markPaidOrderRes.data.data.order_status, 'Confirmed')
+
+    // Paid orders cannot be "cancelled" — must use refund
+    const cancelPaidRes = await request(`/admin/orders/${orderId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { action: 'cancel', payment_notes: 'Test cancel paid' }
+    })
+    assert.equal(cancelPaidRes.status, 409)
+
+    const refundOrderRes = await request(`/admin/orders/${orderId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { action: 'refund', payment_notes: 'Test refund' }
+    })
+    assert.equal(refundOrderRes.status, 200)
+    assert.equal(refundOrderRes.data.data.order_status, 'Cancelled')
+    assert.equal(refundOrderRes.data.data.payment_status, 'Refunded')
+
+    const deleteOrderRes = await request(`/admin/orders/${orderId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteOrderRes.status, 200)
+
+    // Pending order can be cancelled
+    const createPendingRes = await request('/admin/orders', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        event_id: targetTicket.event_id,
+        ticket_type_id: targetTicket.id,
+        quantity: 1,
+        attendee: {
+          full_name: 'Pembeli Pending CRUD',
+          email: 'pending-admin-crud@terra.id',
+          phone: '081234560010'
+        },
+        mark_paid: false
+      }
+    })
+    assert.equal(createPendingRes.status, 201)
+    const pendingOrderId = createPendingRes.data.data.id
+
+    const cancelOrderRes = await request(`/admin/orders/${pendingOrderId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { action: 'cancel', payment_notes: 'Test cancel' }
+    })
+    assert.equal(cancelOrderRes.status, 200)
+    assert.equal(cancelOrderRes.data.data.order_status, 'Cancelled')
+
+    const deletePendingRes = await request(`/admin/orders/${pendingOrderId}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deletePendingRes.status, 200)
+
+    // 6. System Error Logs CRUD + Purge
+    const createLogRes = await request('/admin/system-logs', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        severity: 'warning',
+        source: 'backend',
+        path: '/api/v1/admin/test-crud',
+        error_code: 'CRUD_TEST_LOG',
+        message: 'Manual incident for purge test'
+      }
+    })
+    assert.equal(createLogRes.status, 201)
+    const logId1 = createLogRes.data.data.id
+
+    const resolveLogRes = await request(`/admin/system-logs/${logId1}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'resolved' }
+    })
+    assert.equal(resolveLogRes.status, 200)
+
+    const purgeRes = await request('/admin/system-logs/purge-resolved', {
+      method: 'POST',
+      token: adminToken
+    })
+    assert.equal(purgeRes.status, 200)
+    assert.ok(purgeRes.data.data.deleted_count >= 1)
+
+    const createLog2Res = await request('/admin/system-logs', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        severity: 'error',
+        source: 'frontend',
+        path: '/checkout/test',
+        error_code: 'CRUD_DELETE_LOG',
+        message: 'Manual incident for single delete test'
+      }
+    })
+    assert.equal(createLog2Res.status, 201)
+    const logId2 = createLog2Res.data.data.id
+
+    const deleteLogRes = await request(`/admin/system-logs/${logId2}`, {
+      method: 'DELETE',
+      token: adminToken
+    })
+    assert.equal(deleteLogRes.status, 200)
+  })
+})

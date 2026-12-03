@@ -565,3 +565,126 @@ export const adminPlatformFeeUpdateSchema = z.object({
     .min(0, 'Persentase biaya admin minimal 0%.')
     .max(50, 'Persentase biaya admin maksimal 50%.')
 })
+
+export const adminUserCreateSchema = z.object({
+  full_name: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.').max(120),
+  email: z.string().trim().email('Format email tidak valid.').max(254),
+  phone: z.string().trim().max(40).nullish(),
+  password: passwordFieldSchema(6, 'Password minimal 6 karakter.'),
+  role: z.enum(['customer', 'organizer', 'admin']).default('customer'),
+  organization_name: z.string().trim().max(120).nullish(),
+  plan: z.string().trim().max(64).optional().default('pro_monthly'),
+  duration_days: z.coerce.number().int().min(1).max(3650).optional().default(30)
+})
+
+export const adminUserUpdateSchema = z.object({
+  full_name: z.string().trim().min(2, 'Nama minimal 2 karakter.').max(120).optional(),
+  email: z.string().trim().email('Format email tidak valid.').max(254).optional(),
+  phone: z.string().trim().max(40).nullish(),
+  password: z.string().max(128).optional().refine((v) => !v || (v.trim().length >= 6 && v.trim().length > 0), {
+    message: 'Password baru minimal 6 karakter.'
+  }),
+  is_suspended: z.boolean().optional(),
+  email_verified: z.boolean().optional(),
+  plan: z.string().trim().max(64).optional(),
+  subscription_status: z.enum(['active', 'trialing', 'expired', 'unpaid']).optional(),
+  duration_days: z.coerce.number().int().min(0).max(3650).optional()
+})
+
+export const adminOrgCreateSchema = z.object({
+  name: z.string().trim().min(2, 'Nama organisasi minimal 2 karakter.').max(120),
+  slug: z.string().trim().min(2).max(120).nullish(),
+  email: z.string().trim().email('Format email organisasi tidak valid.').max(254),
+  phone: z.string().trim().max(40).nullish(),
+  website: optionalHttpUrlSchema.nullish(),
+  description: z.string().trim().max(2000).nullish(),
+  logo_url: optionalHttpUrlSchema.nullish(),
+  verification_status: z.enum(['verified', 'pending', 'unverified', 'rejected']).default('verified'),
+  owner_organizer_id: z.string().trim().nullish()
+})
+
+export const adminOrgUpdateSchema = adminOrgCreateSchema.partial()
+
+export const adminEventCreateSchema = eventCreateSchema.extend({
+  status: z.enum(['Draft', 'Preparation', 'Published', 'Ongoing', 'Completed', 'Cancelled']).optional(),
+  publication_status: z
+    .enum(['Unpublished', 'Pending Review', 'Approved', 'Published', 'Revision Requested', 'Rejected', 'Suspended'])
+    .optional(),
+  is_featured: z.boolean().optional()
+})
+
+export const adminEventUpdateSchema = eventUpdateSchema.extend({
+  publication_status: z
+    .enum(['Unpublished', 'Pending Review', 'Approved', 'Published', 'Revision Requested', 'Rejected', 'Suspended'])
+    .optional(),
+  is_featured: z.boolean().optional()
+})
+
+export const adminPlanCreateSchema = z.object({
+  code: z.string().trim().min(2, 'Kode paket minimal 2 karakter.').max(64),
+  name: z.string().trim().min(2, 'Nama paket minimal 2 karakter.').max(120),
+  tagline: z.string().trim().max(200).nullish(),
+  description: z.string().trim().max(1000).nullish(),
+  price_idr: z.coerce.number().min(0, 'Harga tidak boleh negatif.'),
+  max_active_events: z.coerce.number().int().min(1).optional().default(1),
+  max_participants: z.coerce.number().int().min(1).optional().default(100),
+  max_team_members: z.coerce.number().int().min(1).optional().default(3),
+  max_storage_mb: z.coerce.number().int().min(10).optional().default(100),
+  trial_days: z.coerce.number().int().min(0).max(90).optional().default(0),
+  community_discount_pct: z.coerce.number().int().min(0).max(90).optional().default(0),
+  is_active: z.boolean().optional().default(true)
+})
+
+export const adminBillingCreateSchema = z.object({
+  organization_id: z.string().trim().min(1, 'Organisasi wajib dipilih.'),
+  organizer_id: z.string().trim().nullish(),
+  plan_code: z.string().trim().max(64).optional().default('monthly_50k'),
+  plan_name: z.string().trim().max(120).optional().default('TERRA Studio Subscribe'),
+  final_amount_idr: z.coerce.number().min(0, 'Nominal tidak boleh negatif.'),
+  status: z.enum(['Pending', 'Waiting Verification', 'Paid', 'Rejected']).default('Paid'),
+  admin_notes: z.string().trim().max(1000).nullish()
+})
+
+export const adminReportCreateSchema = z.object({
+  event_id: z.string().trim().min(1, 'Event wajib dipilih.'),
+  reason: z.string().trim().min(2, 'Alasan laporan minimal 2 karakter.').max(200),
+  description: z.string().trim().max(2000).nullish(),
+  status: z.enum(['open', 'in_review', 'resolved', 'dismissed']).default('open')
+})
+
+export const adminReportUpdateSchema = z.object({
+  status: z.enum(['open', 'in_review', 'resolved', 'dismissed']).optional(),
+  reason: z.string().trim().min(2).max(200).optional(),
+  description: z.string().trim().max(2000).nullish()
+})
+
+export const adminOrderCreateSchema = z.object({
+  event_id: z.string().trim().min(1, 'Event wajib dipilih.'),
+  ticket_type_id: z.string().trim().min(1, 'Jenis tiket wajib dipilih.'),
+  quantity: z.coerce.number().int().min(1).max(20).default(1),
+  attendee: z.object({
+    full_name: z.string().trim().min(2, 'Nama peserta minimal 2 karakter.'),
+    email: z.string().trim().email('Format email peserta tidak valid.'),
+    phone: z.string().trim().min(6, 'Nomor HP peserta minimal 6 karakter.')
+  }),
+  mark_paid: z.boolean().optional().default(true)
+})
+
+export const adminOrderUpdateSchema = z.object({
+  action: z.enum(['mark_paid', 'cancel', 'refund', 'update_notes']).default('update_notes'),
+  payment_notes: z.string().trim().max(1000).nullish()
+})
+
+export const adminSystemLogCreateSchema = z.object({
+  severity: z.enum(['critical', 'error', 'warning']).default('error'),
+  source: z.enum(['backend', 'frontend']).default('backend'),
+  path: z.string().trim().min(1, 'Path / endpoint wajib diisi.').max(500),
+  http_method: z.string().trim().max(16).optional().default('MANUAL'),
+  status_code: z.coerce.number().int().min(0).max(999).nullish(),
+  error_code: z.string().trim().min(2, 'Error code wajib diisi.').max(80),
+  message: z.string().trim().min(2, 'Pesan error wajib diisi.').max(1000),
+  user_email: z.string().trim().max(254).nullish(),
+  user_name: z.string().trim().max(120).nullish(),
+  user_role: z.string().trim().max(32).optional().default('customer'),
+  admin_notes: z.string().trim().max(2000).nullish()
+})

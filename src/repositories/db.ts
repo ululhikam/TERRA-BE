@@ -4434,6 +4434,368 @@ export async function updateReportStatus(id, status, adminId) {
   })
 }
 
+export async function adminCreateUser({
+  id,
+  full_name,
+  email,
+  phone = null,
+  password_hash,
+  role = 'customer',
+  organization_name = '',
+  plan = 'pro_monthly',
+  duration_days = 30
+}: any) {
+  if (role === 'organizer') {
+    const out = await createAdminOrganizer({
+      id,
+      full_name,
+      organization_name: organization_name || `${full_name} Studio`,
+      email,
+      phone,
+      password_hash,
+      plan,
+      duration_days
+    })
+    return { user: out.organizer, organization: out.organization }
+  }
+
+  const cleanEmail = String(email).trim().toLowerCase()
+  const existing = await findUserByEmail(cleanEmail, role)
+  if (existing) {
+    throw new AppError(`Email sudah terdaftar pada role ${role}.`, 409, 'EMAIL_EXISTS')
+  }
+
+  const created = await upsertUser({
+    id: id || `${role === 'admin' ? 'adm' : 'usr'}-${Date.now()}`,
+    full_name: full_name.trim(),
+    email: cleanEmail,
+    phone: phone || null,
+    password_hash,
+    role,
+    provider: 'email',
+    email_verified: true,
+    is_suspended: false
+  })
+  return { user: sanitizeUser(created), organization: null }
+}
+
+export async function adminUpdateUser(id: string, patch: Record<string, any>, actingAdminId?: string | null) {
+  if (id === actingAdminId && patch.is_suspended === true) {
+    throw new AppError('Tidak dapat menangguhkan akun Superadmin yang sedang aktif digunakan.', 400, 'CANNOT_SUSPEND_SELF')
+  }
+  const existing = await findUserById(id)
+  if (!existing) throw new AppError('Pengguna tidak ditemukan.', 404, 'USER_NOT_FOUND')
+
+  const nextEmail = patch.email ? String(patch.email).trim().toLowerCase() : existing.email
+  if (patch.email && nextEmail !== String(existing.email).toLowerCase()) {
+    const dup = await findUserByEmail(nextEmail, existing.role)
+    if (dup && dup.id !== id) {
+      throw new AppError('Email tersebut sudah digunakan akun lain.', 409, 'EMAIL_EXISTS')
+    }
+  }
+
+  if (!usePrisma()) {
+    const user = store.users.find((u) => u.id === id)
+    if (!user) throw new AppError('Pengguna tidak ditemukan.', 404, 'USER_NOT_FOUND')
+    if (patch.full_name !== undefined) user.full_name = patch.full_name.trim()
+    if (patch.email !== undefined) user.email = nextEmail
+    if (patch.phone !== undefined) user.phone = patch.phone || null
+    if (patch.password_hash) user.password_hash = patch.password_hash
+    if (patch.is_suspended !== undefined) user.is_suspended = Boolean(patch.is_suspended)
+    if (patch.email_verified !== undefined) user.email_verified = Boolean(patch.email_verified)
+    if (user.role === 'organizer' && (patch.plan || patch.subscription_status || patch.duration_days !== undefined)) {
+      return updateOrganizerSubscription(id, {
+        plan: patch.plan,
+        status: patch.subscription_status || user.subscription_status || 'active',
+        duration_days: patch.duration_days
+      })
+    }
+    const safe = sanitizeUser(user)
+    return safe.role === 'organizer' ? { ...safe, subscription: evaluateOrganizerSubscription(user) } : safe
+  }
+
+  const updateData: Record<string, any> = {}
+  if (patch.full_name !== undefined) updateData.full_name = patch.full_name.trim()
+  if (patch.email !== undefined) updateData.email = nextEmail
+  if (patch.phone !== undefined) updateData.phone = patch.phone || null
+  if (patch.password_hash) updateData.password_hash = patch.password_hash
+  if (patch.is_suspended !== undefined) updateData.is_suspended = Boolean(patch.is_suspended)
+  if (patch.email_verified !== undefined) updateData.email_verified = Boolean(patch.email_verified)
+
+  if (Object.keys(updateData).length > 0) {
+    await roleDelegate(existing.role).update({ where: { id }, data: updateData })
+  }
+
+  if (existing.role === 'organizer' && (patch.plan || patch.subscription_status || patch.duration_days !== undefined)) {
+    const updatedOrgUser = await updateOrganizerSubscription(id, {
+      plan: patch.plan,
+      status: patch.subscription_status || existing.subscription_status || 'active',
+      duration_days: patch.duration_days
+    })
+    return { ...sanitizeUser(updatedOrgUser), subscription: updatedOrgUser.subscription }
+  }
+
+  const refreshed = await findUserById(id, existing.role)
+  const safe = sanitizeUser(refreshed)
+  return safe.role === 'organizer' ? { ...safe, subscription: evaluateOrganizerSubscription(refreshed) } : safe
+}
+
+export async function adminDeleteUser(id: string, actingAdminId?: string | null) {
+  if (id === actingAdminId) {
+    throw new AppError('Tidak dapat menghapus akun Superadmin yang sedang digunakan.', 400, 'CANNOT_DELETE_SELF')
+  }
+  const existing = await findUserById(id)
+  if (!existing) throw new AppError('Pengguna tidak ditemukan.', 404, 'USER_NOT_FOUND')
+
+  if (!usePrisma()) {
+    store.users = store.users.filter((u) => u.id !== id)
+    return { id }
+  }
+  await roleDelegate(existing.role).delete({ where: { id } })
+  return { id }
+}
+
+export async function adminCreateOrganization(data: Record<string, any>) {
+  const baseSlug = slugify(data.slug || data.name) || `org-${Date.now()}`
+  if (!usePrisma()) {
+    const slugExists = store.organizations.some((o) => o.slug === baseSlug)
+    const slug = slugExists ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}` : baseSlug
+    const owner = data.owner_organizer_id
+      ? store.users.find((u) => u.id === data.owner_organizer_id && u.role === 'organizer')
+      : null
+    const org = {
+      id: 'org-' + Date.now(),
+      name: data.name,
+      slug,
+      description: data.description || '',
+      logo_url: data.logo_url || '',
+      cover_url: '',
+      email: data.email,
+      phone: data.phone || '',
+      website: data.website || '',
+      verification_status: data.verification_status || 'verified',
+      created_by: owner?.id || null,
+      members: owner
+        ? [{ id: 'om-' + Date.now(), user_id: owner.id, name: owner.full_name, email: owner.email, role: 'Owner', status: 'active' }]
+        : []
+    }
+    store.organizations.unshift(org)
+    return org
+  }
+
+  const dupSlug = await prisma.organization.findUnique({ where: { slug: baseSlug }, select: { id: true } })
+  const slug = dupSlug ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}` : baseSlug
+  const owner = data.owner_organizer_id
+    ? await prisma.organizer.findUnique({ where: { id: data.owner_organizer_id } })
+    : null
+
+  return prisma.organization.create({
+    data: {
+      name: data.name,
+      slug,
+      description: data.description || null,
+      logo_url: data.logo_url || null,
+      email: data.email,
+      phone: data.phone || null,
+      website: data.website || null,
+      verification_status: data.verification_status || 'verified',
+      created_by: owner?.id || null,
+      ...(owner
+        ? {
+            members: {
+              create: {
+                user_id: owner.id,
+                name: owner.full_name,
+                email: owner.email,
+                role: 'Owner',
+                status: 'active'
+              }
+            }
+          }
+        : {})
+    },
+    include: { members: true }
+  })
+}
+
+export async function adminCreateReport(data: Record<string, any>) {
+  await getEventOrThrow(data.event_id)
+  if (!usePrisma()) {
+    const rep = {
+      id: 'rep-' + Date.now(),
+      event_id: data.event_id,
+      reporter_id: null,
+      reason: data.reason,
+      description: data.description || '',
+      status: data.status || 'open',
+      reviewed_by: null,
+      created_at: new Date().toISOString()
+    }
+    store.reports.unshift(rep)
+    return rep
+  }
+  return prisma.eventReport.create({
+    data: {
+      event_id: data.event_id,
+      reporter_id: null,
+      reason: data.reason,
+      description: data.description || null,
+      status: data.status || 'open'
+    }
+  })
+}
+
+export async function adminUpdateReport(id: string, patch: Record<string, any>, adminId: string) {
+  if (!usePrisma()) {
+    const rep = store.reports.find((r) => r.id === id)
+    if (!rep) throw new AppError('Laporan tidak ditemukan.', 404, 'REPORT_NOT_FOUND')
+    if (patch.status !== undefined) rep.status = patch.status
+    if (patch.reason !== undefined) rep.reason = patch.reason
+    if (patch.description !== undefined) rep.description = patch.description || ''
+    rep.reviewed_by = adminId
+    return rep
+  }
+  const existing = await prisma.eventReport.findUnique({ where: { id } })
+  if (!existing) throw new AppError('Laporan tidak ditemukan.', 404, 'REPORT_NOT_FOUND')
+  return prisma.eventReport.update({
+    where: { id },
+    data: {
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
+      ...(patch.description !== undefined ? { description: patch.description || null } : {}),
+      reviewed_by: adminId
+    }
+  })
+}
+
+export async function adminDeleteReport(id: string) {
+  if (!usePrisma()) {
+    const idx = store.reports.findIndex((r) => r.id === id)
+    if (idx === -1) throw new AppError('Laporan tidak ditemukan.', 404, 'REPORT_NOT_FOUND')
+    store.reports.splice(idx, 1)
+    return { id }
+  }
+  const existing = await prisma.eventReport.findUnique({ where: { id } })
+  if (!existing) throw new AppError('Laporan tidak ditemukan.', 404, 'REPORT_NOT_FOUND')
+  await prisma.eventReport.delete({ where: { id } })
+  return { id }
+}
+
+export async function adminCreateOrder(data: Record<string, any>, adminUser: any) {
+  const created = await createOrder({
+    event_id: data.event_id,
+    ticket_type_id: data.ticket_type_id,
+    quantity: data.quantity,
+    attendee: data.attendee,
+    customer_id: null
+  })
+  let order = created.order
+  if (data.mark_paid && order.payment_status === 'Pending') {
+    const verified = await verifyOrderPayment(data.event_id, order.id, adminUser)
+    order = verified.order || order
+  }
+  const evt = await getEventOrThrow(data.event_id).catch(() => null)
+  return { ...order, event_title: evt?.title || order.event_id }
+}
+
+export async function adminUpdateOrder(id: string, { action, payment_notes }: { action: string; payment_notes?: string | null }, adminUser: any) {
+  const order = await findOrderById(id)
+  if (!order) throw new AppError('Order tidak ditemukan.', 404, 'ORDER_NOT_FOUND')
+
+  let updatedOrder = order
+  if (action === 'mark_paid') {
+    if (order.payment_status === 'Pending') {
+      const verified = await verifyOrderPayment(order.event_id, order.id, adminUser)
+      updatedOrder = verified.order || updatedOrder
+    }
+  } else if (action === 'cancel' || action === 'refund') {
+    if (['Cancelled', 'Refunded'].includes(order.order_status) || order.payment_status === 'Refunded') {
+      throw new AppError('Order sudah dibatalkan/di-refund sebelumnya.', 409, 'ORDER_ALREADY_CLOSED')
+    }
+    if (
+      action === 'cancel' &&
+      (['Paid', 'Verified', 'Not Required'].includes(order.payment_status) || order.order_status === 'Confirmed')
+    ) {
+      throw new AppError(
+        'Order sudah dibayar/terkonfirmasi. Gunakan aksi Refund untuk membatalkan order ini.',
+        409,
+        'ORDER_ALREADY_PAID_USE_REFUND'
+      )
+    }
+    const nextState = action === 'refund' ? 'refunded' : 'cancelled'
+    const res = await expireOrCancelOrderFromGateway(order.id, nextState, {
+      metadata: {
+        admin_override: true,
+        admin_id: adminUser?.id || null,
+        notes: payment_notes || ''
+      }
+    })
+    updatedOrder = res.order || updatedOrder
+  }
+
+  if (payment_notes !== undefined) {
+    if (!usePrisma()) {
+      const target = store.orders.find((o) => o.id === order.id)
+      if (target) {
+        target.payment_notes = payment_notes || null
+        updatedOrder = target
+      }
+    } else {
+      updatedOrder = await prisma.order.update({
+        where: { id: order.id },
+        data: { payment_notes: payment_notes || null }
+      })
+    }
+  }
+
+  const evt = await getEventOrThrow(updatedOrder.event_id).catch(() => null)
+  return { ...updatedOrder, event_title: evt?.title || updatedOrder.event_id }
+}
+
+export async function adminDeleteOrder(id: string) {
+  const order = await findOrderById(id)
+  if (!order) throw new AppError('Order tidak ditemukan.', 404, 'ORDER_NOT_FOUND')
+
+  const shouldRestoreQuota = !['Cancelled', 'Expired', 'Denied', 'Refunded'].includes(order.order_status)
+
+  if (!usePrisma()) {
+    if (shouldRestoreQuota && order.ticket_type_id) {
+      const tkt = store.ticketTypes.find((t) => t.id === order.ticket_type_id)
+      if (tkt) {
+        tkt.sold_quantity = Math.max(0, Number(tkt.sold_quantity || 0) - Number(order.quantity || 0))
+        if (tkt.status === 'Sold Out' && tkt.sold_quantity < tkt.quantity) {
+          tkt.status = 'On Sale'
+        }
+      }
+    }
+    store.tickets = store.tickets.filter((tk) => tk.order_id !== order.id)
+    store.participants = store.participants.filter((p) => p.order_id !== order.id)
+    store.orders = store.orders.filter((o) => o.id !== order.id)
+    return { id: order.id }
+  }
+
+  await runTransaction(async (tx) => {
+    if (shouldRestoreQuota && order.ticket_type_id) {
+      const tkt = await tx.ticketType.findUnique({ where: { id: order.ticket_type_id } })
+      if (tkt) {
+        const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - Number(order.quantity || 0))
+        await tx.ticketType.update({
+          where: { id: tkt.id },
+          data: {
+            sold_quantity: nextSold,
+            ...(tkt.status === 'Sold Out' && nextSold < tkt.quantity ? { status: 'On Sale' } : {})
+          }
+        })
+      }
+    }
+    await tx.ticket.deleteMany({ where: { order_id: order.id } })
+    await tx.participant.deleteMany({ where: { order_id: order.id } })
+    await tx.orderItem.deleteMany({ where: { order_id: order.id } })
+    await tx.order.delete({ where: { id: order.id } })
+  })
+  return { id: order.id }
+}
+
 async function ensureCustomerProfileForForum(user, client = prisma) {
   if (!user?.id) throw new AppError('Autentikasi diperlukan.', 401, 'UNAUTHORIZED')
   const existing = await client.customer.findUnique({ where: { id: user.id } })
