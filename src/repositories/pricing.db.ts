@@ -1105,16 +1105,116 @@ export async function listOrganizerBillingHistory(user, orgIds = []) {
   return { transactions, bundle_credits: bundleCredits, audit_logs: auditLogs }
 }
 
+function buildPlatformFeeBreakdown(orders = []) {
+  const byEventMap = new Map<string, any>()
+  const transactions = []
+
+  for (const ord of orders) {
+    const subtotal = Math.round(Number(ord.subtotal || 0))
+    const platformFee = Math.round(Number(ord.platform_fee || 0))
+    const total = Math.round(Number(ord.total || 0))
+    const qty = Number(ord.quantity || 1)
+    const eventId = ord.event_id || ord.event?.id || ''
+    const eventTitle = ord.event?.title || ord.event_title || eventId || 'Event'
+    const eventSlug = ord.event?.slug || ''
+    const orgName = ord.event?.organization?.name || ord.organization_name || '-'
+
+    const firstParticipant = Array.isArray(ord.participants) ? ord.participants[0] : null
+    const firstItem = Array.isArray(ord.items) ? ord.items[0] : null
+    const userName =
+      ord.customer?.full_name || firstParticipant?.full_name || ord.attendee?.full_name || 'Pembeli'
+    const userEmail = ord.customer?.email || firstParticipant?.email || ord.attendee?.email || '-'
+    const userPhone = ord.customer?.phone || firstParticipant?.phone || ord.attendee?.phone || '-'
+    const ticketName = firstItem?.ticket_name || firstParticipant?.ticket_type || ord.ticket_name || 'Tiket'
+
+    transactions.push({
+      id: ord.id,
+      order_number: ord.order_number,
+      event_id: eventId,
+      event_title: eventTitle,
+      event_slug: eventSlug,
+      organization_name: orgName,
+      user_id: ord.customer_id || ord.customer?.id || null,
+      user_name: userName,
+      user_email: userEmail,
+      user_phone: userPhone,
+      ticket_name: ticketName,
+      quantity: qty,
+      subtotal,
+      platform_fee_percent: Number(ord.platform_fee_percent || 0),
+      platform_fee: platformFee,
+      total,
+      payment_status: ord.payment_status,
+      order_status: ord.order_status,
+      payment_method: ord.payment_method || 'midtrans_snap',
+      payment_provider: ord.payment_provider || null,
+      paid_at: ord.paid_at || ord.verified_at || ord.created_at,
+      created_at: ord.created_at
+    })
+
+    if (!byEventMap.has(eventId)) {
+      byEventMap.set(eventId, {
+        event_id: eventId,
+        event_title: eventTitle,
+        event_slug: eventSlug,
+        organization_name: orgName,
+        paid_orders_count: 0,
+        total_tickets_qty: 0,
+        total_subtotal_idr: 0,
+        total_platform_fee_idr: 0,
+        total_gross_idr: 0
+      })
+    }
+    const bucket = byEventMap.get(eventId)
+    bucket.paid_orders_count += 1
+    bucket.total_tickets_qty += qty
+    bucket.total_subtotal_idr += subtotal
+    bucket.total_platform_fee_idr += platformFee
+    bucket.total_gross_idr += total
+  }
+
+  const byEvent = Array.from(byEventMap.values())
+    .map((item) => ({
+      ...item,
+      avg_fee_percent:
+        item.total_subtotal_idr > 0
+          ? Math.round((item.total_platform_fee_idr / item.total_subtotal_idr) * 10000) / 100
+          : 0
+    }))
+    .sort((a, b) => b.total_platform_fee_idr - a.total_platform_fee_idr || b.paid_orders_count - a.paid_orders_count)
+
+  return { byEvent, transactions }
+}
+
 export async function getAdminPricingOverview() {
   const ticketingAdminFeePercent = await getTicketingAdminFeePercent()
   if (!usePrisma()) {
     const paidTxs = store.billingTransactions.filter((t) => t.status === 'Paid')
-    const paidTicketOrders = store.orders.filter(
-      (o) =>
-        ['Paid', 'Verified'].includes(o.payment_status) &&
-        o.order_status !== 'Cancelled' &&
-        Number(o.total || 0) > 0
-    )
+    const paidTicketOrders = store.orders
+      .filter(
+        (o) =>
+          ['Paid', 'Verified'].includes(o.payment_status) &&
+          o.order_status !== 'Cancelled' &&
+          Number(o.total || 0) > 0
+      )
+      .map((o) => {
+        const evt = store.events.find((e) => e.id === o.event_id)
+        const org = evt ? store.organizations.find((x) => x.id === evt.organization_id) : null
+        const cust = o.customer_id ? store.users.find((u) => u.id === o.customer_id) : null
+        const participant = store.participants.find((p) => p.order_id === o.id)
+        const tkt = o.ticket_type_id ? store.ticketTypes.find((t) => t.id === o.ticket_type_id) : null
+        return {
+          ...o,
+          event: evt ? { id: evt.id, title: evt.title, slug: evt.slug, organization: org ? { name: org.name } : null } : null,
+          customer: cust ? { id: cust.id, full_name: cust.full_name, email: cust.email, phone: cust.phone } : null,
+          participants: participant ? [participant] : [],
+          items: tkt ? [{ ticket_name: tkt.name }] : []
+        }
+      })
+      .sort((a, b) => new Date(b.paid_at || b.created_at || 0).getTime() - new Date(a.paid_at || a.created_at || 0).getTime())
+
+    const feeBreakdown = buildPlatformFeeBreakdown(paidTicketOrders)
+
     return {
       plans: store.pricingPlans.sort((a, b) => a.sort_order - b.sort_order),
       bundles: store.bundlePackages,
@@ -1125,6 +1225,8 @@ export async function getAdminPricingOverview() {
       platform_fee_config: {
         ticketing_admin_fee_percent: ticketingAdminFeePercent
       },
+      platform_fee_by_event: feeBreakdown.byEvent,
+      platform_fee_transactions: feeBreakdown.transactions,
       stats: {
         total_paid_revenue_idr: paidTxs.reduce((s, t) => s + Number(t.final_amount_idr || 0), 0),
         paid_transactions_count: paidTxs.length,
@@ -1137,7 +1239,7 @@ export async function getAdminPricingOverview() {
     }
   }
 
-  const [plans, bundles, promos, transactions, subscriptions, auditLogs, ticketFeeAgg] = await Promise.all([
+  const [plans, bundles, promos, transactions, subscriptions, auditLogs, ticketFeeAgg, paidTicketOrders] = await Promise.all([
     prisma.pricingPlan.findMany({ orderBy: { sort_order: 'asc' } }),
     prisma.bundlePackage.findMany({ orderBy: { bundle_price_idr: 'asc' } }),
     prisma.promoCode.findMany({ orderBy: { created_at: 'desc' } }),
@@ -1167,10 +1269,35 @@ export async function getAdminPricingOverview() {
         _sum: { platform_fee: true },
         _count: { _all: true }
       })
-      .catch(() => ({ _sum: { platform_fee: 0 }, _count: { _all: 0 } }))
+      .catch(() => ({ _sum: { platform_fee: 0 }, _count: { _all: 0 } })),
+    prisma.order
+      .findMany({
+        where: {
+          payment_status: { in: ['Paid', 'Verified'] },
+          order_status: { not: 'Cancelled' },
+          total: { gt: 0 }
+        },
+        include: {
+          event: {
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              organization: { select: { id: true, name: true } }
+            }
+          },
+          customer: { select: { id: true, full_name: true, email: true, phone: true } },
+          participants: { select: { id: true, full_name: true, email: true, phone: true, ticket_type: true }, take: 1 },
+          items: { select: { ticket_name: true }, take: 1 }
+        },
+        orderBy: { created_at: 'desc' },
+        take: 300
+      })
+      .catch(() => [])
   ])
 
   const paidTxs = transactions.filter((t) => t.status === 'Paid')
+  const feeBreakdown = buildPlatformFeeBreakdown(paidTicketOrders)
   return {
     plans,
     bundles,
@@ -1181,6 +1308,8 @@ export async function getAdminPricingOverview() {
     platform_fee_config: {
       ticketing_admin_fee_percent: ticketingAdminFeePercent
     },
+    platform_fee_by_event: feeBreakdown.byEvent,
+    platform_fee_transactions: feeBreakdown.transactions,
     stats: {
       total_paid_revenue_idr: paidTxs.reduce((s, t) => s + Number(t.final_amount_idr || 0), 0),
       paid_transactions_count: paidTxs.length,

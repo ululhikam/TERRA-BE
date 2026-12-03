@@ -618,6 +618,13 @@ describe('SYSTEM_AUDIT Security & Authorization Regression Suite', () => {
       assert.equal(overviewRes.status, 200)
       assert.equal(overviewRes.data.data.platform_fee_config.ticketing_admin_fee_percent, 2.5)
       assert.ok(overviewRes.data.data.stats.total_platform_fee_idr >= 12500)
+      assert.ok(Array.isArray(overviewRes.data.data.platform_fee_by_event))
+      assert.ok(overviewRes.data.data.platform_fee_by_event.some((e: any) => e.total_platform_fee_idr >= 12500))
+      assert.ok(Array.isArray(overviewRes.data.data.platform_fee_transactions))
+      const feeTx = overviewRes.data.data.platform_fee_transactions.find((t: any) => t.order_number === firstOrder.order_number)
+      assert.ok(feeTx)
+      assert.equal(feeTx.platform_fee, 12500)
+      assert.ok(feeTx.user_email)
     } finally {
       env.midtransServerKey = prevKey
       await request('/admin/pricing/platform-fee', {
