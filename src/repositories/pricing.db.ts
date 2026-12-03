@@ -1125,7 +1125,12 @@ function buildPlatformFeeBreakdown(orders = []) {
       ord.customer?.full_name || firstParticipant?.full_name || ord.attendee?.full_name || 'Pembeli'
     const userEmail = ord.customer?.email || firstParticipant?.email || ord.attendee?.email || '-'
     const userPhone = ord.customer?.phone || firstParticipant?.phone || ord.attendee?.phone || '-'
-    const ticketName = firstItem?.ticket_name || firstParticipant?.ticket_type || ord.ticket_name || 'Tiket'
+    const ticketName =
+      firstItem?.ticketType?.name ||
+      firstItem?.ticket_name ||
+      firstParticipant?.ticket_type ||
+      ord.ticket_name ||
+      'Tiket'
 
     transactions.push({
       id: ord.id,
@@ -1288,12 +1293,15 @@ export async function getAdminPricingOverview() {
           },
           customer: { select: { id: true, full_name: true, email: true, phone: true } },
           participants: { select: { id: true, full_name: true, email: true, phone: true, ticket_type: true }, take: 1 },
-          items: { select: { ticket_name: true }, take: 1 }
+          items: { select: { ticketType: { select: { name: true } } }, take: 1 }
         },
         orderBy: { created_at: 'desc' },
         take: 300
       })
-      .catch(() => [])
+      .catch((err: any) => {
+        console.error('[getAdminPricingOverview] paidTicketOrders error:', err?.message || err)
+        return []
+      })
   ])
 
   const paidTxs = transactions.filter((t) => t.status === 'Paid')
