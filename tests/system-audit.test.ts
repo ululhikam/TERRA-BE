@@ -1037,3 +1037,15 @@ describe('Admin Console Full CRUD', () => {
     assert.equal(deleteLogRes.status, 200)
   })
 })
+
+describe('Edge Cache Headers for Public Marketplace', () => {
+  it('sets s-maxage Cache-Control headers on public marketplace GET endpoints', async () => {
+    const evtsRes = await fetch(`${baseUrl}/marketplace/events`)
+    assert.equal(evtsRes.status, 200)
+    assert.match(String(evtsRes.headers.get('cache-control') || ''), /s-maxage=30/)
+
+    const catRes = await fetch(`${baseUrl}/marketplace/categories`)
+    assert.equal(catRes.status, 200)
+    assert.match(String(catRes.headers.get('cache-control') || ''), /s-maxage=120/)
+  })
+})

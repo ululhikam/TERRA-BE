@@ -1,3 +1,4 @@
+import { waitUntil } from '@vercel/functions'
 import * as db from '../repositories/db.js'
 import { env } from '../config/env.js'
 import { logger } from '../utils/logger.js'
@@ -58,6 +59,17 @@ export async function assertOrderAccessById(orderId, user) {
   const order = await db.findOrderById(orderId)
   await assertOrderOrEventAccess(user, order)
   return order
+}
+
+function scheduleBackgroundTask(task: Promise<any>, label: string) {
+  const wrapped = Promise.resolve(task).catch((err: any) => {
+    logger.warn(label, { error: err?.message || String(err) })
+  })
+  try {
+    waitUntil(wrapped)
+  } catch {
+    // Local Node runtime safely executes the promise without waitUntil
+  }
 }
 
 export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quantity, attendee, attendees = null, user }: any) {
@@ -144,7 +156,7 @@ export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quan
   }
 
   if (result.order?.order_status === 'Confirmed') {
-    emailStatus = await sendTicketOrderEmail({
+    const emailPayload = {
       to: attendee?.email || user.email,
       customerName: attendee?.full_name || user.full_name,
       eventTitle: evt?.title || 'TERRA Event',
@@ -154,7 +166,19 @@ export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quan
       orderId: result.order?.id,
       orderNumber: result.order?.order_number,
       tickets: ticketsWithQr
-    })
+    }
+    if (env.nodeEnv === 'test') {
+      emailStatus = await sendTicketOrderEmail(emailPayload)
+    } else {
+      scheduleBackgroundTask(sendTicketOrderEmail(emailPayload), 'Background ticket email failed')
+      emailStatus = {
+        sent: true,
+        queued: true,
+        delivered_by_provider: false,
+        mode: 'background-waitUntil',
+        recipient: emailPayload.to
+      }
+    }
   }
 
   return {

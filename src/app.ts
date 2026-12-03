@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import './types/express.js'
 import express from 'express'
 import cors from 'cors'
@@ -52,14 +53,27 @@ app.use(
 // Rate Limiting
 const skipTestRateLimit = () => env.nodeEnv === 'test'
 
+function buildRateLimitKey(req: express.Request): string {
+  const authHeader = String(req.headers.authorization || '')
+  if (authHeader.startsWith('Bearer ') && authHeader.length > 17) {
+    const token = authHeader.slice(7).trim()
+    return `tok:${createHash('sha256').update(token).digest('hex').slice(0, 24)}`
+  }
+  return req.ip || 'unknown'
+}
+
 app.use(
   '/api/',
   rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 500,
+    max: 1000,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: (req) => skipTestRateLimit() || req.path === '/v1/payments/midtrans/webhook'
+    keyGenerator: buildRateLimitKey,
+    validate: false,
+    skip: (req) =>
+      skipTestRateLimit() ||
+      ['/v1/payments/midtrans/webhook', '/v1/tickets/check-in', '/v1/tickets/validate'].includes(req.path)
   })
 )
 
@@ -85,12 +99,32 @@ const authLimiter = rateLimit({
   }
 })
 
-const sensitiveActionLimiter = rateLimit({
+const orderLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
-  skip: skipTestRateLimit
+  keyGenerator: buildRateLimitKey,
+  validate: false,
+  skip: skipTestRateLimit,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMITED', message: 'Terlalu banyak percobaan checkout dari akun ini. Coba sebentar lagi.' }
+  }
+})
+
+const gateCheckinLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 2000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: buildRateLimitKey,
+  validate: false,
+  skip: skipTestRateLimit,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMITED', message: 'Batas scan gate per operator tercapai sementara.' }
+  }
 })
 
 app.use(
@@ -106,7 +140,8 @@ app.use(
   ],
   authLimiter
 )
-app.use(['/api/v1/orders', '/api/v1/tickets/check-in', '/api/v1/tickets/validate'], sensitiveActionLimiter)
+app.use('/api/v1/orders', orderLimiter)
+app.use(['/api/v1/tickets/check-in', '/api/v1/tickets/validate'], gateCheckinLimiter)
 
 const clientErrorLogLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

@@ -12,12 +12,18 @@ import { sendSuccess, asyncHandler } from '../utils/response.js'
 
 const router = Router()
 
+function setEdgeCache(res: any, sMaxAge: number, swr: number) {
+  res.setHeader('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}, stale-while-revalidate=${swr}`)
+}
+
 router.get('/marketplace/events', asyncHandler(async (req, res) => {
+  setEdgeCache(res, 30, 120)
   const { items, meta } = await db.listMarketplaceEvents(req.query)
   return sendSuccess(res, items, 'Daftar event marketplace.', 200, meta)
 }))
 
 router.get('/marketplace/featured', asyncHandler(async (_req, res) => {
+  setEdgeCache(res, 30, 120)
   return sendSuccess(res, await db.listFeaturedMarketplaceEvents())
 }))
 
@@ -26,14 +32,17 @@ router.get('/marketplace/search', asyncHandler(async (req, res) => {
 }))
 
 router.get('/marketplace/categories', asyncHandler(async (_req, res) => {
+  setEdgeCache(res, 120, 600)
   return sendSuccess(res, await db.listActiveCategories())
 }))
 
 router.get('/marketplace/organizers', asyncHandler(async (_req, res) => {
+  setEdgeCache(res, 60, 300)
   return sendSuccess(res, await db.listMarketplaceOrganizers())
 }))
 
 router.get('/marketplace/events/:slug', asyncHandler(async (req, res) => {
+  setEdgeCache(res, 15, 60)
   return sendSuccess(res, await db.getPublicEventBySlugOrId(req.params.slug))
 }))
 
@@ -42,6 +51,7 @@ router.get('/marketplace/events/:slug/surveys', asyncHandler(async (req, res) =>
 }))
 
 router.get('/marketplace/organizers/:slug', asyncHandler(async (req, res) => {
+  setEdgeCache(res, 60, 300)
   return sendSuccess(res, await db.getPublicOrganizerBySlug(req.params.slug))
 }))
 

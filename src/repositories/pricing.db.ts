@@ -6,21 +6,29 @@ import { store, DEFAULT_TICKETING_ADMIN_FEE_PERCENT, computeTicketingPlatformFee
 
 export { DEFAULT_TICKETING_ADMIN_FEE_PERCENT, computeTicketingPlatformFee }
 
+const FEE_CACHE_TTL_MS = 30_000
+let feePercentCache: { value: number; expiresAt: number } | null = null
+
 export async function getTicketingAdminFeePercent(): Promise<number> {
   if (!usePrisma()) {
     const raw = Number(store.platformSettings?.ticketing_admin_fee_percent ?? DEFAULT_TICKETING_ADMIN_FEE_PERCENT)
     return Number.isFinite(raw) ? Math.min(50, Math.max(0, Number(raw.toFixed(2)))) : DEFAULT_TICKETING_ADMIN_FEE_PERCENT
   }
+  if (feePercentCache && Date.now() < feePercentCache.expiresAt) {
+    return feePercentCache.value
+  }
+  let resolved = DEFAULT_TICKETING_ADMIN_FEE_PERCENT
   try {
     const row = await prisma.platformSetting.findUnique({ where: { key: 'ticketing_admin_fee_percent' } })
     const pct = (row?.value as any)?.percent
     if (typeof pct === 'number' && Number.isFinite(pct)) {
-      return Math.min(50, Math.max(0, Number(pct.toFixed(2))))
+      resolved = Math.min(50, Math.max(0, Number(pct.toFixed(2))))
     }
   } catch {
     // Fallback safely if table is migrating
   }
-  return DEFAULT_TICKETING_ADMIN_FEE_PERCENT
+  feePercentCache = { value: resolved, expiresAt: Date.now() + FEE_CACHE_TTL_MS }
+  return resolved
 }
 
 export async function adminUpdateTicketingAdminFeePercent(percent: number, adminUser: any) {
@@ -49,6 +57,7 @@ export async function adminUpdateTicketingAdminFeePercent(percent: number, admin
         updated_by: adminUser?.id || null
       }
     })
+    feePercentCache = { value: nextPct, expiresAt: Date.now() + FEE_CACHE_TTL_MS }
   }
 
   await recordBillingAudit({
