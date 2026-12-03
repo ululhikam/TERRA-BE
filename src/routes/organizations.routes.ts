@@ -63,12 +63,12 @@ router.post('/organizations/:id/members', requireAuth, requireDirectOrganizerSub
   return sendSuccess(res, member, 'Anggota organisasi ditambahkan.', 201)
 }))
 
-router.patch('/organizations/:id/members/:memberId', requireAuth, requireOrgRole('Owner', 'Admin'), validateBody(organizationMemberUpdateSchema), asyncHandler(async (req, res) => {
+router.patch('/organizations/:id/members/:memberId', requireAuth, requireDirectOrganizerSubscription, requireOrgRole('Owner', 'Admin'), validateBody(organizationMemberUpdateSchema), asyncHandler(async (req, res) => {
   const member = await db.updateOrganizationMember(req.params.id, req.params.memberId, req.validatedBody)
   return sendSuccess(res, member, 'Role anggota diperbarui.')
 }))
 
-router.delete('/organizations/:id/members/:memberId', requireAuth, requireOrgRole('Owner', 'Admin'), asyncHandler(async (req, res) => {
+router.delete('/organizations/:id/members/:memberId', requireAuth, requireDirectOrganizerSubscription, requireOrgRole('Owner', 'Admin'), asyncHandler(async (req, res) => {
   const result = await db.removeOrganizationMember(req.params.id, req.params.memberId)
   return sendSuccess(res, result, 'Anggota dihapus dari organisasi.')
 }))

@@ -1454,6 +1454,9 @@ export async function findInviteByToken(token) {
   if (!usePrisma()) {
     const invite = store.teamInvites.find((inv) => inv.token === token)
     if (!invite) throw new AppError('Undangan kepanitiaan tidak ditemukan atau sudah kedaluwarsa.', 404, 'INVITE_NOT_FOUND')
+    if (String(invite.status || '').toLowerCase() === 'accepted') {
+      throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
+    }
     const evt = store.events.find((e) => e.id === invite.event_id)
     const member = store.teamMembers.find((m) => m.id === invite.member_id)
     return {
@@ -1493,6 +1496,9 @@ export async function acceptTeamInvite(token, userPayload) {
   if (!usePrisma()) {
     const invite = store.teamInvites.find((inv) => inv.token === token)
     if (!invite) throw new AppError('Undangan kepanitiaan tidak ditemukan atau sudah kedaluwarsa.', 404, 'INVITE_NOT_FOUND')
+    if (String(invite.status || '').toLowerCase() === 'accepted') {
+      throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
+    }
     const member = store.teamMembers.find((m) => m.id === invite.member_id)
     const evt = store.events.find((e) => e.id === invite.event_id)
     if (member) {
@@ -1525,6 +1531,9 @@ export async function acceptTeamInvite(token, userPayload) {
       include: { event: true, member: true }
     })
     if (!invite) throw new AppError('Undangan kepanitiaan tidak ditemukan atau sudah kedaluwarsa.', 404, 'INVITE_NOT_FOUND')
+    if (String(invite.status || '').toLowerCase() === 'accepted') {
+      throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
+    }
 
     const updatedMember = await tx.teamMember.update({
       where: { id: invite.member_id },
@@ -2303,7 +2312,8 @@ export async function settleOrderFromGateway(orderId: string, gatewayInfo: Recor
         description: `Pembayaran Midtrans (${order.order_number})`,
         amount: Number(order.total),
         currency: order.currency || 'IDR',
-        date: paidDateStr
+        date: paidDateStr,
+        created_by: 'midtrans-gateway'
       })
     }
     if (order.customer_id) {
@@ -2523,6 +2533,13 @@ export async function cancelOrder(orderId, userId, isAdminOrAuthorized = false) 
     if (order.order_status === 'Cancelled') {
       throw new AppError('Order sudah dibatalkan sebelumnya.', 409, 'ORDER_ALREADY_CANCELLED')
     }
+    if (!isAdminOrAuthorized && ['Paid', 'Verified'].includes(order.payment_status)) {
+      throw new AppError(
+        'Order yang sudah dibayar tidak dapat dibatalkan sendiri. Hubungi penyelenggara.',
+        409,
+        'ORDER_ALREADY_PAID'
+      )
+    }
 
     const usedTickets = await tx.ticket.count({ where: { order_id: orderId, status: 'Used' } })
     if (usedTickets > 0) {
@@ -2549,6 +2566,15 @@ export async function cancelOrder(orderId, userId, isAdminOrAuthorized = false) 
     })
     await tx.ticket.updateMany({ where: { order_id: orderId }, data: { status: 'Cancelled' } })
     await tx.participant.updateMany({ where: { order_id: orderId }, data: { registration_status: 'Cancelled' } })
+    if (isAdminOrAuthorized && order.order_number) {
+      await tx.financeIncome.deleteMany({
+        where: {
+          event_id: order.event_id,
+          description: { contains: order.order_number },
+          OR: [{ created_by: 'midtrans-gateway' }, { category: 'Penjualan Tiket' }]
+        }
+      })
+    }
     return updatedOrder
   })
 }
@@ -2865,25 +2891,44 @@ export async function getFinanceSummary(eventId) {
   if (!usePrisma()) return store.getFinanceSummary(eventId)
   await getEventOrThrow(eventId)
 
-  const [budgetRow, tickets, incomes, expenses] = await Promise.all([
+  const [budgetRow, tickets, pendingOrders, incomes, expenses] = await Promise.all([
     prisma.eventBudget.findUnique({ where: { event_id: eventId } }),
     prisma.ticketType.findMany({ where: { event_id: eventId } }),
+    prisma.order.findMany({
+      where: { event_id: eventId, order_status: 'Pending', payment_status: 'Pending' },
+      select: { ticket_type_id: true, quantity: true }
+    }),
     prisma.financeIncome.findMany({ where: { event_id: eventId } }),
     prisma.financeExpense.findMany({ where: { event_id: eventId } })
   ])
 
+  const pendingQtyByType = new Map<string, number>()
+  for (const ord of pendingOrders) {
+    if (!ord.ticket_type_id) continue
+    pendingQtyByType.set(
+      ord.ticket_type_id,
+      (pendingQtyByType.get(ord.ticket_type_id) || 0) + Number(ord.quantity || 0)
+    )
+  }
+
   const budget = Number(budgetRow?.amount || 0)
   const paidBreakdown = tickets
     .filter((t) => Number(t.price) > 0)
-    .map((t) => ({
-      ticket_type_id: t.id,
-      name: t.name,
-      price: Number(t.price),
-      sold_quantity: Number(t.sold_quantity),
-      revenue: Number(t.price) * Number(t.sold_quantity)
-    }))
+    .map((t) => {
+      const pendingQty = pendingQtyByType.get(t.id) || 0
+      const confirmedSold = Math.max(0, Number(t.sold_quantity) - pendingQty)
+      return {
+        ticket_type_id: t.id,
+        name: t.name,
+        price: Number(t.price),
+        sold_quantity: confirmedSold,
+        revenue: Number(t.price) * confirmedSold
+      }
+    })
   const paidTicketRevenue = paidBreakdown.reduce((s, t) => s + t.revenue, 0)
-  const manualIncome = incomes.reduce((s, i) => s + Number(i.amount), 0)
+  const manualIncome = incomes
+    .filter((i) => i.created_by !== 'midtrans-gateway' && i.category !== 'Penjualan Tiket')
+    .reduce((s, i) => s + Number(i.amount), 0)
   const totalIncome = paidTicketRevenue + manualIncome
   const totalExpense = expenses.reduce((s, e) => s + Number(e.amount), 0)
 

@@ -1257,4 +1257,196 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     assert.equal(corsRes.status, 200)
     assert.equal(corsRes.headers.get('access-control-allow-origin'), 'https://terra.concern.web.id')
   })
+
+  it('enforces audit regression protections: invite replay lock, no sync bypass, accurate finance summary, org member subscription lock & event subscription access', async () => {
+    // 1. Invite replay returns 409 INVITE_ALREADY_ACCEPTED
+    const inviteEmail = `replay-${Date.now()}@terra.id`
+    const inviteRes = await request('/events/evt-1/team', {
+      method: 'POST',
+      token: 'demo-token-organizer',
+      body: {
+        name: 'Replay Guard Tester',
+        email: inviteEmail,
+        role: 'Staff',
+        department: 'Ticketing',
+        permissions: ['View Event']
+      }
+    })
+    assert.equal(inviteRes.status, 201)
+    const inviteToken = new URL(inviteRes.data.data.invite_url).searchParams.get('token')
+    const firstAccept = await request('/auth/accept-invite', {
+      method: 'POST',
+      body: { token: inviteToken, full_name: 'Replay Guard Tester', password: 'password123' }
+    })
+    assert.equal(firstAccept.status, 200)
+    const replayAccept = await request('/auth/accept-invite', {
+      method: 'POST',
+      body: { token: inviteToken, full_name: 'Attacker', password: 'wrongpassword' }
+    })
+    assert.equal(replayAccept.status, 409)
+    assert.equal(replayAccept.data.error.code, 'INVITE_ALREADY_ACCEPTED')
+
+    if (firstAccept.data.data.mode === 'supabase' && firstAccept.data.data.user?.id) {
+      const { supabaseAdmin } = await import('../src/config/supabase.js')
+      await supabaseAdmin?.auth?.admin?.deleteUser(firstAccept.data.data.user.id)
+    }
+
+    // 2. Client transaction_status cannot settle unpaid Midtrans order when Midtrans Core API returns 404
+    const pendingOrd = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-vip-1',
+        quantity: 1,
+        attendee: { full_name: 'Bypass Probe', email: 'bypass@example.com', phone: '081233334444' }
+      }
+    })
+    assert.equal(pendingOrd.status, 201)
+    const pendingOrderId = pendingOrd.data.data.order.id
+
+    const originalFetch = globalThis.fetch
+    const prevServerKey = env.midtransServerKey
+    const prevClientKey = env.midtransClientKey
+    env.midtransServerKey = 'SB-Mid-server-TERRA-TEST-SECRET'
+    env.midtransClientKey = 'SB-Mid-client-TERRA-TEST-CLIENT'
+    globalThis.fetch = (async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('api.sandbox.midtrans.com/v2/') && url.endsWith('/status')) {
+        return new Response(JSON.stringify({ status_code: '404', status_message: 'Transaction not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+
+    try {
+      const spoofedSync = await request(`/payments/orders/${pendingOrderId}/sync`, {
+        method: 'POST',
+        token: 'demo-token-customer',
+        body: { transaction_status: 'settlement' }
+      })
+      assert.equal(spoofedSync.status, 200)
+      assert.equal(spoofedSync.data.data.payment_state, 'pending')
+      assert.equal(spoofedSync.data.data.order.order_status, 'Pending')
+    } finally {
+      globalThis.fetch = originalFetch
+      env.midtransServerKey = prevServerKey
+      env.midtransClientKey = prevClientKey
+    }
+
+    // 3. Finance summary excludes Pending order from paid_ticket_revenue and does not double-count settled Midtrans income
+    const finWhilePending = await request('/events/evt-1/finance/summary', {
+      token: 'demo-token-organizer'
+    })
+    assert.equal(finWhilePending.status, 200)
+    const basePaidRev = finWhilePending.data.data.paid_ticket_revenue
+    const baseManualIncome = finWhilePending.data.data.manual_income
+
+    const settledOrder = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-vip-1',
+        quantity: 1,
+        attendee: { full_name: 'Real Settled Buyer', email: 'settled.fin@example.com', phone: '081244445555' }
+      }
+    })
+    assert.equal(settledOrder.status, 201)
+    const sOrderNum = settledOrder.data.data.order.order_number
+    const sGross = `${Number(settledOrder.data.data.order.total)}.00`
+    const sPrevKey = env.midtransServerKey
+    env.midtransServerKey = 'SB-Mid-server-TERRA-TEST-SECRET'
+    try {
+      const sSig = computeMidtransSignature({
+        orderId: sOrderNum,
+        statusCode: '200',
+        grossAmount: sGross,
+        serverKey: env.midtransServerKey
+      })
+      const settleHook = await request('/payments/midtrans/webhook', {
+        method: 'POST',
+        body: {
+          order_id: sOrderNum,
+          status_code: '200',
+          gross_amount: sGross,
+          transaction_status: 'settlement',
+          payment_type: 'qris',
+          transaction_id: 'mid-tx-fin-1',
+          signature_key: sSig
+        }
+      })
+      assert.equal(settleHook.status, 200)
+    } finally {
+      env.midtransServerKey = sPrevKey
+    }
+
+    const finAfterSettle = await request('/events/evt-1/finance/summary', {
+      token: 'demo-token-organizer'
+    })
+    assert.equal(finAfterSettle.status, 200)
+    assert.equal(finAfterSettle.data.data.paid_ticket_revenue, basePaidRev + 250000)
+    assert.equal(finAfterSettle.data.data.manual_income, baseManualIncome)
+    assert.equal(finAfterSettle.data.data.total_income, basePaidRev + 250000 + baseManualIncome)
+
+    // 4. Unsubscribed organizer is blocked from org member PATCH/DELETE (403 SUBSCRIPTION_REQUIRED)
+    //    yet can still inspect /events/:id/subscription without 403 block
+    const unsubOrg = {
+      id: `usr-unsub-audit-${Date.now()}`,
+      full_name: 'Unsub Audit EO',
+      email: `unsub-audit-${Date.now()}@terra.id`,
+      role: 'organizer' as const,
+      subscription_plan: 'unsubscribed',
+      subscription_status: 'unpaid',
+      subscription_expires_at: null
+    }
+    store.users.push(unsubOrg)
+    const unsubOrgRec = {
+      id: `org-unsub-audit-${Date.now()}`,
+      name: 'Unsub Org Audit',
+      slug: `unsub-org-audit-${Date.now()}`,
+      email: unsubOrg.email,
+      verification_status: 'pending',
+      members: [
+        { id: 'mem-audit-1', organization_id: '', user_id: unsubOrg.id, name: unsubOrg.full_name, email: unsubOrg.email, role: 'Owner', status: 'active' },
+        { id: 'mem-audit-2', organization_id: '', user_id: null, name: 'Target Member', email: 'member.audit@terra.id', role: 'Staff', status: 'active' }
+      ]
+    }
+    unsubOrgRec.members.forEach((m) => { m.organization_id = unsubOrgRec.id })
+    store.organizations.push(unsubOrgRec)
+    const unsubEvt = {
+      id: `evt-unsub-audit-${Date.now()}`,
+      organization_id: unsubOrgRec.id,
+      title: 'Unsub Event Subscription Check',
+      slug: `unsub-event-check-${Date.now()}`,
+      status: 'Draft',
+      publication_status: 'Unpublished',
+      enabled_modules: ['event_profile'],
+      created_by: unsubOrg.id
+    }
+    store.events.push(unsubEvt)
+    const unsubToken = signOAuthToken({ id: unsubOrg.id, email: unsubOrg.email, full_name: unsubOrg.full_name, role: 'organizer' })
+
+    const patchMemberBlocked = await request(`/organizations/${unsubOrgRec.id}/members/mem-audit-2`, {
+      method: 'PATCH',
+      token: unsubToken,
+      body: { role: 'Admin' }
+    })
+    assert.equal(patchMemberBlocked.status, 403)
+    assert.equal(patchMemberBlocked.data.error.code, 'SUBSCRIPTION_REQUIRED')
+
+    const delMemberBlocked = await request(`/organizations/${unsubOrgRec.id}/members/mem-audit-2`, {
+      method: 'DELETE',
+      token: unsubToken
+    })
+    assert.equal(delMemberBlocked.status, 403)
+    assert.equal(delMemberBlocked.data.error.code, 'SUBSCRIPTION_REQUIRED')
+
+    const evtSubAccess = await request(`/events/${unsubEvt.id}/subscription`, {
+      token: unsubToken
+    })
+    assert.equal(evtSubAccess.status, 200)
+  })
 })

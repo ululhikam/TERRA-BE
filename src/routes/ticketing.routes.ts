@@ -26,7 +26,6 @@ import { sendSuccess, AppError, asyncHandler } from '../utils/response.js'
 
 const router = Router()
 
-router.use('/events', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 router.use('/ticket-types', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 
 // Ticket Types Management

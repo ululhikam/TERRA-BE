@@ -324,13 +324,15 @@ export const reportStatusSchema = z.object({
 })
 
 export const forgotPasswordSchema = z.object({
-  email: z.string().email('Format email tidak valid')
+  email: z.string().email('Format email tidak valid'),
+  role: z.enum(['customer', 'organizer', 'admin']).optional()
 })
 
 export const resetPasswordSchema = z.object({
   email: z.string().email('Format email tidak valid'),
   otp_code: z.string().trim().regex(/^\d{6}$/, 'Kode OTP reset harus 6 digit angka'),
-  new_password: z.string().min(6, 'Kata sandi baru minimal 6 karakter')
+  new_password: z.string().min(6, 'Kata sandi baru minimal 6 karakter'),
+  role: z.enum(['customer', 'organizer', 'admin']).optional()
 })
 
 export const reportCreateSchema = z.object({

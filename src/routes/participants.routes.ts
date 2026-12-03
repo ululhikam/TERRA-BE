@@ -14,7 +14,6 @@ import { AppError, sendSuccess, asyncHandler } from '../utils/response.js'
 
 const router = Router()
 
-router.use('/events', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 router.use('/participants', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 
 function csvCell(val) {

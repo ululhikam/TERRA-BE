@@ -39,6 +39,7 @@ router.get('/health', async (_req, res) => {
 
 router.use(authRoutes)
 router.use(organizationsRoutes)
+router.use(pricingRoutes)
 router.use(eventsRoutes)
 router.use(tasksRoutes)
 router.use(ticketingRoutes)
@@ -47,7 +48,6 @@ router.use(operationsRoutes)
 router.use(marketplaceRoutes)
 router.use(adminRoutes)
 router.use(mediaRoutes)
-router.use(pricingRoutes)
 router.use(paymentRoutes)
 router.use(seoRoutes)
 

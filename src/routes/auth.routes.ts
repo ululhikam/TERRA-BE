@@ -561,7 +561,8 @@ router.post('/auth/logout', (_req, res) => {
 
 router.post('/auth/forgot-password', validateBody(forgotPasswordSchema), asyncHandler(async (req, res) => {
   const email = req.validatedBody.email.trim().toLowerCase()
-  const user = await db.findUserByEmail(email)
+  const roleHint = req.validatedBody.role || null
+  const user = await db.findUserByEmail(email, roleHint)
   if (!user) {
     return sendSuccess(
       res,
@@ -602,9 +603,9 @@ router.post('/auth/forgot-password', validateBody(forgotPasswordSchema), asyncHa
 }))
 
 router.post('/auth/reset-password', validateBody(resetPasswordSchema), asyncHandler(async (req, res) => {
-  const { email, otp_code, new_password } = req.validatedBody
+  const { email, otp_code, new_password, role } = req.validatedBody
   const cleanEmail = email.trim().toLowerCase()
-  const user = await db.findUserByEmail(cleanEmail)
+  const user = await db.findUserByEmail(cleanEmail, role || null)
   if (!user || !user.otp_code_hash) {
     throw new AppError('Kode OTP reset tidak valid atau belum diminta.', 400, 'INVALID_OTP')
   }
@@ -725,6 +726,9 @@ router.get('/auth/invite/:token', asyncHandler(async (req, res) => {
 router.post('/auth/accept-invite', validateBody(acceptInviteSchema), asyncHandler(async (req, res) => {
   const { token, full_name, password } = req.validatedBody
   const invite = await db.findInviteByToken(token)
+  if (String(invite.status || '').toLowerCase() === 'accepted') {
+    throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
+  }
   const displayName = full_name?.trim() || invite.name || invite.email.split('@')[0]
 
   let userPayload = null
@@ -761,26 +765,39 @@ router.post('/auth/accept-invite', validateBody(acceptInviteSchema), asyncHandle
         email: invite.email,
         password
       })
-      if (signInData?.user && signInData?.session) {
-        userPayload = {
-          id: signInData.user.id,
-          email: signInData.user.email,
-          full_name: signInData.user.user_metadata?.full_name || displayName,
-          role: 'organizer',
-          provider: 'invite',
-          email_verified: true
-        }
-        accessToken = signInData.session.access_token
-        authMode = 'supabase'
+      if (!signInData?.user || !signInData?.session) {
+        throw new AppError(
+          'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
+          401,
+          'INVALID_CREDENTIALS'
+        )
       }
+      userPayload = {
+        id: signInData.user.id,
+        email: signInData.user.email,
+        full_name: signInData.user.user_metadata?.full_name || displayName,
+        role: 'organizer',
+        provider: 'invite',
+        email_verified: true
+      }
+      accessToken = signInData.session.access_token
+      authMode = 'supabase'
     }
   }
 
   const existing = await db.findUserByEmail(invite.email, 'organizer')
+  if (!isSupabaseEnabled && existing?.password_hash && !verifyPassword(password, existing.password_hash)) {
+    throw new AppError(
+      'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
+      401,
+      'INVALID_CREDENTIALS'
+    )
+  }
   userPayload = await db.upsertUser({
     id: userPayload?.id || existing?.id || `usr-team-${Date.now()}`,
     full_name: displayName,
     email: invite.email,
+    password_hash: existing?.password_hash || hashPassword(password),
     role: 'organizer',
     provider: 'invite',
     email_verified: true

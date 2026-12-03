@@ -208,7 +208,7 @@ export async function getEventUsage(eventId) {
     ).length
     const teamCount =
       store.teamMembers.filter((m) => m.event_id === eventId).length +
-      store.teamInvites.filter((i) => i.event_id === eventId && i.status === 'pending').length
+      store.teamInvites.filter((i) => i.event_id === eventId && String(i.status || '').toLowerCase() === 'pending').length
     const docsCount = store.documents.filter((d) => d.event_id === eventId).length
     return {
       participants_count: participantsCount,
@@ -221,7 +221,7 @@ export async function getEventUsage(eventId) {
   const [participantsCount, teamCount, inviteCount, docsCount] = await Promise.all([
     prisma.participant.count({ where: { event_id: eventId, registration_status: { not: 'Cancelled' } } }),
     prisma.teamMember.count({ where: { event_id: eventId } }),
-    prisma.teamInvite.count({ where: { event_id: eventId, status: 'pending' } }),
+    prisma.teamInvite.count({ where: { event_id: eventId, status: { in: ['Pending', 'pending'] } } }),
     prisma.eventDocument.count({ where: { event_id: eventId } })
   ])
 

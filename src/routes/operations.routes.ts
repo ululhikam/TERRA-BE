@@ -26,7 +26,6 @@ import { sendSuccess, AppError, asyncHandler } from '../utils/response.js'
 
 const router = Router()
 
-router.use('/events', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 router.use('/finance', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 router.use('/vendors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 router.use('/sponsors', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)

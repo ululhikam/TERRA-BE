@@ -1107,15 +1107,34 @@ class BackendStore {
   }
 
   getPaidTicketBreakdown(eventId) {
+    const pendingQtyByType = new Map<string, number>()
+    for (const ord of this.orders) {
+      if (
+        ord.event_id === eventId &&
+        ord.ticket_type_id &&
+        ord.order_status === 'Pending' &&
+        ord.payment_status === 'Pending'
+      ) {
+        pendingQtyByType.set(
+          ord.ticket_type_id,
+          (pendingQtyByType.get(ord.ticket_type_id) || 0) + Number(ord.quantity || 0)
+        )
+      }
+    }
+
     return this.ticketTypes
       .filter((t) => t.event_id === eventId && Number(t.price) > 0)
-      .map((t) => ({
-        ticket_type_id: t.id,
-        name: t.name,
-        price: Number(t.price),
-        sold_quantity: Number(t.sold_quantity),
-        revenue: Number(t.price) * Number(t.sold_quantity)
-      }))
+      .map((t) => {
+        const pendingQty = pendingQtyByType.get(t.id) || 0
+        const confirmedSold = Math.max(0, Number(t.sold_quantity) - pendingQty)
+        return {
+          ticket_type_id: t.id,
+          name: t.name,
+          price: Number(t.price),
+          sold_quantity: confirmedSold,
+          revenue: Number(t.price) * confirmedSold
+        }
+      })
   }
 
   getFinanceSummary(eventId) {
@@ -1123,7 +1142,9 @@ class BackendStore {
     const budget = this.budgets[eventId] || 0
     const paidBreakdown = this.getPaidTicketBreakdown(eventId)
     const paidTicketRevenue = paidBreakdown.reduce((s, t) => s + t.revenue, 0)
-    const eventIncomes = this.incomes.filter((i) => i.event_id === eventId)
+    const eventIncomes = this.incomes.filter(
+      (i) => i.event_id === eventId && i.created_by !== 'midtrans-gateway' && i.category !== 'Penjualan Tiket'
+    )
     const eventExpenses = this.expenses.filter((e) => e.event_id === eventId)
     const manualIncome = eventIncomes.reduce((s, i) => s + Number(i.amount), 0)
     const totalIncome = paidTicketRevenue + manualIncome
@@ -1277,6 +1298,13 @@ class BackendStore {
     if (order.order_status === 'Cancelled') {
       throw new AppError('Order sudah dibatalkan sebelumnya.', 409, 'ORDER_ALREADY_CANCELLED')
     }
+    if (!isAdminOrAuthorized && ['Paid', 'Verified'].includes(order.payment_status)) {
+      throw new AppError(
+        'Order yang sudah dibayar tidak dapat dibatalkan sendiri. Hubungi penyelenggara.',
+        409,
+        'ORDER_ALREADY_PAID'
+      )
+    }
 
     const orderTickets = this.tickets.filter((tk) => tk.order_id === order.id)
     if (orderTickets.some((tk) => tk.status === 'Used')) {
@@ -1293,6 +1321,16 @@ class BackendStore {
     }
 
     order.order_status = 'Cancelled'
+    if (isAdminOrAuthorized && order.order_number) {
+      this.incomes = this.incomes.filter(
+        (inc) =>
+          !(
+            inc.event_id === order.event_id &&
+            String(inc.description || '').includes(order.order_number) &&
+            (inc.created_by === 'midtrans-gateway' || inc.category === 'Penjualan Tiket')
+          )
+      )
+    }
     orderTickets.forEach((tk) => {
       tk.status = 'Cancelled'
     })
