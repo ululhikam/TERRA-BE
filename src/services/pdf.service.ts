@@ -51,7 +51,7 @@ export async function generateTicketsQrPdfBuffer({ tickets, order = null, event 
           ticket.qr_payload || buildTicketQrPayload(ticket.ticket_code, ticket.event_id, '')
         return generateBrandedQrBuffer(payload, {
           width: 480,
-          margin: 2,
+          margin: 4,
           branding
         })
       })

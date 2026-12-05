@@ -248,7 +248,7 @@ export async function fetchEventLogoBadgeBuffer(
 
   const frameSvg = Buffer.from(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}">
-      <rect x="1" y="1" width="${size - 2}" height="${size - 2}" rx="${outerRadius}" ry="${outerRadius}" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
+      <rect x="1" y="1" width="${size - 2}" height="${size - 2}" rx="${outerRadius}" ry="${outerRadius}" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5" />
     </svg>`
   )
 
@@ -322,10 +322,10 @@ export async function generateTicketQrDataUrl(qrPayload: any, options: any = {})
   }
   return QRCode.toDataURL(String(qrPayload), {
     width: options.width || 280,
-    margin: options.margin ?? 2,
+    margin: options.margin ?? 4,
     errorCorrectionLevel: options.errorCorrectionLevel || 'H',
     color: {
-      dark: options.dark || '#0f172a',
+      dark: options.dark || '#000000',
       light: options.light || '#ffffff'
     }
   })
@@ -336,10 +336,10 @@ export async function generateTicketQrBuffer(qrPayload: any, options: any = {}) 
   return QRCode.toBuffer(String(qrPayload), {
     type: 'png',
     width: options.width || 360,
-    margin: options.margin ?? 2,
+    margin: options.margin ?? 4,
     errorCorrectionLevel: options.errorCorrectionLevel || 'H',
     color: {
-      dark: options.dark || '#0f172a',
+      dark: options.dark || '#000000',
       light: options.light || '#ffffff'
     }
   })
@@ -347,7 +347,7 @@ export async function generateTicketQrBuffer(qrPayload: any, options: any = {}) 
 
 export async function generateBrandedQrBuffer(
   qrPayload,
-  { width = 420, margin = 2, event = null, branding = null, dark = '#0f172a', light = '#ffffff' } = {}
+  { width = 420, margin = 4, event = null, branding = null, dark = '#000000', light = '#ffffff' } = {}
 ) {
   if (!qrPayload) return Buffer.alloc(0)
   const resolvedBranding = branding || resolveEventBranding(event)
@@ -362,7 +362,7 @@ export async function generateBrandedQrBuffer(
   try {
     const meta = await sharp(qrBuffer).metadata()
     const actualWidth = meta.width || width
-    const badgeSize = Math.max(40, Math.round(actualWidth * 0.21))
+    const badgeSize = Math.max(36, Math.round(actualWidth * 0.15))
     const borderWidth = Math.max(4, Math.round(badgeSize * 0.08))
     const badgeBuffer = await fetchEventLogoBadgeBuffer(resolvedBranding, {
       size: badgeSize,
@@ -389,10 +389,10 @@ export async function generateTicketQrSvg(qrPayload: any, options: any = {}) {
   return QRCode.toString(String(qrPayload), {
     type: 'svg',
     width: options.width || 280,
-    margin: options.margin ?? 2,
+    margin: options.margin ?? 4,
     errorCorrectionLevel: options.errorCorrectionLevel || 'H',
     color: {
-      dark: options.dark || '#0f172a',
+      dark: options.dark || '#000000',
       light: options.light || '#ffffff'
     }
   })
