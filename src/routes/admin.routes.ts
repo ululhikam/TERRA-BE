@@ -190,7 +190,12 @@ router.post('/admin/events', validateBody(adminEventCreateSchema), asyncHandler(
   const created = await db.createEvent(createPayload, req.user)
   const adminPatch: Record<string, any> = {}
   if (status) adminPatch.status = status
-  if (publication_status) adminPatch.publication_status = publication_status
+  if (publication_status) {
+    adminPatch.publication_status = publication_status
+    if (publication_status === 'Published') {
+      adminPatch.published_at = created.published_at || new Date()
+    }
+  }
   if (is_featured !== undefined) adminPatch.is_featured = Boolean(is_featured)
   const finalEvent = Object.keys(adminPatch).length
     ? await db.updateEvent(created.id, adminPatch, undefined, req.user.id)
@@ -200,13 +205,36 @@ router.post('/admin/events', validateBody(adminEventCreateSchema), asyncHandler(
 
 router.patch('/admin/events/:id', validateBody(adminEventUpdateSchema), asyncHandler(async (req, res) => {
   const { schedules, ...rest } = req.validatedBody
-  const updated = await db.updateEvent(req.params.id, rest, schedules, req.user.id)
+  const patch: Record<string, any> = { ...rest }
+  if (patch.publication_status === 'Published') {
+    const current = await db.getEventOrThrow(req.params.id)
+    patch.published_at = current.published_at || new Date()
+  }
+  const updated = await db.updateEvent(req.params.id, patch, schedules, req.user.id)
   return sendSuccess(res, updated, `Event "${updated.title}" diperbarui.`)
 }))
 
 router.delete('/admin/events/:id', asyncHandler(async (req, res) => {
   const result = await db.softDeleteEvent(req.params.id)
   return sendSuccess(res, result, 'Event berhasil dihapus.')
+}))
+
+router.post('/admin/events/:id/publish', asyncHandler(async (req, res) => {
+  const current = await db.getEventOrThrow(req.params.id)
+  const nextStatus = ['Draft', 'Preparation', 'Cancelled'].includes(current.status)
+    ? 'Published'
+    : current.status || 'Published'
+  const evt = await db.updateEvent(
+    req.params.id,
+    {
+      publication_status: 'Published',
+      status: nextStatus,
+      published_at: current.published_at || new Date()
+    },
+    undefined,
+    req.user.id
+  )
+  return sendSuccess(res, evt, `Event "${evt.title}" berhasil dipublikasikan ke marketplace.`)
 }))
 
 router.post('/admin/events/:id/unpublish', asyncHandler(async (req, res) => {

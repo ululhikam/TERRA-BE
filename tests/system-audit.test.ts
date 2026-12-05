@@ -766,6 +766,19 @@ describe('Admin Console Full CRUD', () => {
     assert.equal(unpublishRes.status, 200)
     assert.equal(unpublishRes.data.data.publication_status, 'Unpublished')
 
+    const publishRes = await request(`/admin/events/${eventId}/publish`, {
+      method: 'POST',
+      token: adminToken
+    })
+    assert.equal(publishRes.status, 200)
+    assert.equal(publishRes.data.data.publication_status, 'Published')
+    assert.equal(publishRes.data.data.status, 'Published')
+    assert.ok(publishRes.data.data.published_at)
+
+    const mktAfterPublish = await request('/marketplace/events?q=Event+CRUD+Updated+2026')
+    assert.equal(mktAfterPublish.status, 200)
+    assert.ok(mktAfterPublish.data.data.some((e: any) => e.id === eventId))
+
     const deleteEventRes = await request(`/admin/events/${eventId}`, {
       method: 'DELETE',
       token: adminToken
