@@ -276,7 +276,17 @@ export const participantCreateSchema = z.object({
   email: z.string().email(),
   phone: z.string().optional(),
   ticket_type: z.string().optional(),
-  registration_status: z.enum(['Pending', 'Confirmed', 'Cancelled', 'Rejected']).default('Confirmed')
+  registration_status: z.enum(['Pending', 'Confirmed', 'Cancelled', 'Rejected']).default('Confirmed'),
+  checked_in: z.boolean().optional()
+})
+
+export const participantUpdateSchema = z.object({
+  full_name: z.string().min(2).optional(),
+  email: z.string().email().optional(),
+  phone: z.string().nullable().optional(),
+  ticket_type: z.string().optional(),
+  registration_status: z.enum(['Pending', 'Confirmed', 'Cancelled', 'Rejected']).optional(),
+  checked_in: z.boolean().optional()
 })
 
 export const financeRecordSchema = z.object({

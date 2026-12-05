@@ -3013,19 +3013,119 @@ export async function findParticipantById(id) {
   return p
 }
 
-export async function updateParticipant(id, patch) {
+function ticketStatusForParticipant(registrationStatus: string | undefined, checkedIn: boolean, currentStatus?: string) {
+  if (checkedIn) return 'Used'
+  if (registrationStatus === 'Cancelled' || registrationStatus === 'Rejected') return 'Cancelled'
+  if (registrationStatus === 'Pending') return 'Pending'
+  if (registrationStatus === 'Confirmed') return 'Active'
+  return currentStatus === 'Used' ? 'Active' : currentStatus || 'Active'
+}
+
+export async function updateParticipant(id, patch, operatorId = null) {
+  const nowIso = new Date().toISOString()
   if (!usePrisma()) {
     const p = store.participants.find((item) => item.id === id)
     if (!p) throw new AppError('Peserta tidak ditemukan.', 404, 'PARTICIPANT_NOT_FOUND')
     Object.assign(p, patch)
+
+    const linkedTickets = store.tickets.filter(
+      (t) => t.attendee_id === id || (p.ticket_code && t.ticket_code === p.ticket_code)
+    )
+    for (const t of linkedTickets) {
+      if (patch.full_name !== undefined) t.participant_name = p.full_name
+      if (patch.ticket_type !== undefined) t.ticket_type = p.ticket_type
+      if (patch.checked_in === true) {
+        t.status = 'Used'
+        t.used_at = t.used_at || nowIso
+        const existingLog = store.checkinLogs.find((c) => c.ticket_id === t.id)
+        if (!existingLog) {
+          store.checkinLogs.unshift({
+            id: 'chk-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+            event_id: t.event_id,
+            ticket_id: t.id,
+            ticket_code: t.ticket_code,
+            participant_name: t.participant_name,
+            ticket_type: t.ticket_type,
+            station: 'Manual Check-in',
+            checked_in_by: operatorId,
+            checked_in_at: nowIso
+          })
+        }
+      } else if (patch.checked_in === false) {
+        t.status = ticketStatusForParticipant(p.registration_status, false, t.status)
+        t.used_at = null
+        store.checkinLogs = store.checkinLogs.filter((c) => c.ticket_id !== t.id)
+      } else if (patch.registration_status !== undefined && t.status !== 'Used') {
+        t.status = ticketStatusForParticipant(p.registration_status, false, t.status)
+      }
+    }
     return p
   }
-  return prisma.participant.update({ where: { id }, data: patch })
+
+  return runTransaction(async (tx) => {
+    const existing = await tx.participant.findUnique({ where: { id } })
+    if (!existing) throw new AppError('Peserta tidak ditemukan.', 404, 'PARTICIPANT_NOT_FOUND')
+
+    const updated = await tx.participant.update({ where: { id }, data: patch })
+    const linkedTickets = await tx.ticket.findMany({
+      where: {
+        OR: [
+          { attendee_id: id },
+          ...(updated.ticket_code ? [{ ticket_code: updated.ticket_code }] : [])
+        ]
+      }
+    })
+
+    for (const t of linkedTickets) {
+      const ticketData: Record<string, any> = {}
+      if (patch.full_name !== undefined) ticketData.participant_name = updated.full_name
+      if (patch.ticket_type !== undefined) ticketData.ticket_type = updated.ticket_type
+
+      if (patch.checked_in === true) {
+        ticketData.status = 'Used'
+        ticketData.used_at = t.used_at || nowIso
+        await tx.checkinLog.upsert({
+          where: { ticket_id: t.id },
+          update: {
+            participant_name: updated.full_name,
+            ticket_type: updated.ticket_type
+          },
+          create: {
+            event_id: t.event_id,
+            ticket_id: t.id,
+            ticket_code: t.ticket_code,
+            participant_name: updated.full_name,
+            ticket_type: updated.ticket_type,
+            station: 'Manual Check-in',
+            checked_in_by: operatorId,
+            checked_in_at: nowIso
+          }
+        })
+      } else if (patch.checked_in === false) {
+        ticketData.status = ticketStatusForParticipant(updated.registration_status, false, t.status)
+        ticketData.used_at = null
+        await tx.checkinLog.deleteMany({ where: { ticket_id: t.id } })
+      } else if (patch.registration_status !== undefined && t.status !== 'Used') {
+        ticketData.status = ticketStatusForParticipant(updated.registration_status, false, t.status)
+      }
+
+      if (Object.keys(ticketData).length > 0) {
+        await tx.ticket.update({ where: { id: t.id }, data: ticketData })
+      }
+    }
+
+    return updated
+  })
 }
 
 export async function deleteParticipant(id) {
   if (!usePrisma()) {
+    const removedTicketIds = new Set(store.tickets.filter((t) => t.attendee_id === id).map((t) => t.id))
     store.participants = store.participants.filter((item) => item.id !== id)
+    store.tickets = store.tickets.filter((t) => t.attendee_id !== id)
+    if (removedTicketIds.size > 0) {
+      store.checkinLogs = store.checkinLogs.filter((c) => !removedTicketIds.has(c.ticket_id))
+    }
     return { id }
   }
   await prisma.participant.delete({ where: { id } })

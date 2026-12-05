@@ -8,7 +8,7 @@ import {
 } from '../middleware/role.middleware.js'
 import { requireEventModule } from '../middleware/module.middleware.js'
 import { validateBody } from '../middleware/validate.middleware.js'
-import { participantCreateSchema } from '../validators/schemas.js'
+import { participantCreateSchema, participantUpdateSchema } from '../validators/schemas.js'
 import * as db from '../repositories/db.js'
 import { AppError, sendSuccess, asyncHandler } from '../utils/response.js'
 
@@ -24,10 +24,11 @@ function csvCell(val) {
   return `"${str.replace(/"/g, '""')}"`
 }
 
-async function assertCanMutateParticipants(user, eventId) {
+async function assertCanMutateParticipants(user, eventId, allowCheckinOnly = false) {
   if (user.role === 'admin') return
   const perms = await db.getUserEventPermissions(user, eventId)
-  const canMutate = perms.some((p) => ['Edit Event', 'Manage Tickets'].includes(p))
+  const allowed = allowCheckinOnly ? ['Edit Event', 'Manage Tickets', 'Manage Check-in'] : ['Edit Event', 'Manage Tickets']
+  const canMutate = perms.some((p) => allowed.includes(p))
   if (!canMutate) {
     throw new AppError('Role Anda hanya memiliki akses lihat atau check-in peserta.', 403, 'FORBIDDEN_PERMISSION')
   }
@@ -88,10 +89,15 @@ router.patch(
     moduleKey: 'participants',
     permission: 'View Participants'
   }),
-  validateBody(participantCreateSchema.partial()),
+  validateBody(participantUpdateSchema),
   asyncHandler(async (req, res) => {
-    await assertCanMutateParticipants(req.user, req.resolvedEventId)
-    const p = await db.updateParticipant(req.params.id, req.validatedBody)
+    const keys = Object.keys(req.validatedBody || {})
+    if (keys.length === 0) {
+      throw new AppError('Tidak ada data peserta yang diubah.', 400, 'EMPTY_UPDATE')
+    }
+    const isCheckinOnly = keys.every((k) => k === 'checked_in')
+    await assertCanMutateParticipants(req.user, req.resolvedEventId, isCheckinOnly)
+    const p = await db.updateParticipant(req.params.id, req.validatedBody, req.user.id)
     return sendSuccess(res, p, 'Data peserta diperbarui.')
   })
 )

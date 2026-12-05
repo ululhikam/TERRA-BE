@@ -1491,4 +1491,110 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     assert.equal(mktRes.status, 200)
     assert.ok(mktRes.data.data.some((e) => e.id === createdEvt.id))
   })
+
+  it('supports manual participant CRUD, Pending confirmation, checked_in toggle sync with Ticket/CheckinLog, and Manage Check-in staff permissions', async () => {
+    // 1. Create a Pending manual participant
+    const createRes = await request('/events/evt-1/participants', {
+      method: 'POST',
+      token: 'demo-token-organizer',
+      body: {
+        full_name: 'Budi Manual Confirm',
+        email: 'budi.manual@example.com',
+        phone: '081234567899',
+        ticket_type: 'Early Bird Pass',
+        registration_status: 'Pending'
+      }
+    })
+    assert.equal(createRes.status, 201)
+    const pt = createRes.data.data
+    assert.ok(pt.id)
+    assert.equal(pt.registration_status, 'Pending')
+    assert.equal(pt.checked_in, false)
+
+    // 2. Toggle checked_in: true only -> must preserve registration_status = 'Pending' AND sync Ticket/CheckinLog
+    const checkinRes = await request(`/participants/${pt.id}`, {
+      method: 'PATCH',
+      token: 'demo-token-organizer',
+      body: { checked_in: true }
+    })
+    assert.equal(checkinRes.status, 200)
+    assert.equal(checkinRes.data.data.checked_in, true)
+    assert.equal(checkinRes.data.data.registration_status, 'Pending')
+
+    const ticketAfterCheckin = store.tickets.find((t) => t.attendee_id === pt.id)
+    assert.equal(ticketAfterCheckin.status, 'Used')
+    assert.ok(store.checkinLogs.some((c) => c.ticket_id === ticketAfterCheckin.id))
+
+    // 3. Undo checked_in: false -> ticket returns to Pending (since registration_status is Pending) and checkinLog removed
+    const undoRes = await request(`/participants/${pt.id}`, {
+      method: 'PATCH',
+      token: 'demo-token-organizer',
+      body: { checked_in: false }
+    })
+    assert.equal(undoRes.status, 200)
+    assert.equal(undoRes.data.data.checked_in, false)
+    assert.equal(store.tickets.find((t) => t.attendee_id === pt.id).status, 'Pending')
+    assert.ok(!store.checkinLogs.some((c) => c.ticket_id === ticketAfterCheckin.id))
+
+    // 4. Confirm Pending participant -> ticket becomes Active
+    const confirmRes = await request(`/participants/${pt.id}`, {
+      method: 'PATCH',
+      token: 'demo-token-organizer',
+      body: { registration_status: 'Confirmed', full_name: 'Budi Confirmed' }
+    })
+    assert.equal(confirmRes.status, 200)
+    assert.equal(confirmRes.data.data.registration_status, 'Confirmed')
+    assert.equal(confirmRes.data.data.full_name, 'Budi Confirmed')
+    assert.equal(store.tickets.find((t) => t.attendee_id === pt.id).status, 'Active')
+    assert.equal(store.tickets.find((t) => t.attendee_id === pt.id).participant_name, 'Budi Confirmed')
+
+    // 5. Manage Check-in-only staff can toggle checked_in, but cannot edit full_name or delete participant
+    const gateStaff = {
+      id: 'usr-gate-staff-pt',
+      full_name: 'Gate Staff PT',
+      email: 'gatestaff.pt@terra.id',
+      role: 'organizer',
+      email_verified: true,
+      is_suspended: false,
+      subscription_plan: 'unsubscribed',
+      subscription_status: 'unpaid'
+    }
+    store.users.push(gateStaff)
+    store.teamMembers.push({
+      id: 'tm-gate-pt',
+      event_id: 'evt-1',
+      user_id: gateStaff.id,
+      email: gateStaff.email,
+      name: gateStaff.full_name,
+      role: 'Staff',
+      permissions: ['View Event', 'View Participants', 'Manage Check-in'],
+      status: 'Active'
+    })
+    const gateToken = signOAuthToken({ id: gateStaff.id, email: gateStaff.email, role: 'organizer' })
+
+    const staffCheckin = await request(`/participants/${pt.id}`, {
+      method: 'PATCH',
+      token: gateToken,
+      body: { checked_in: true }
+    })
+    assert.equal(staffCheckin.status, 200)
+    assert.equal(staffCheckin.data.data.checked_in, true)
+
+    const staffEditBlocked = await request(`/participants/${pt.id}`, {
+      method: 'PATCH',
+      token: gateToken,
+      body: { full_name: 'Tampered Name' }
+    })
+    assert.equal(staffEditBlocked.status, 403)
+    assert.equal(staffEditBlocked.data.error.code, 'FORBIDDEN_PERMISSION')
+
+    // 6. Delete participant cleans up participant, ticket, and checkinLog
+    const delRes = await request(`/participants/${pt.id}`, {
+      method: 'DELETE',
+      token: 'demo-token-organizer'
+    })
+    assert.equal(delRes.status, 200)
+    assert.ok(!store.participants.some((p) => p.id === pt.id))
+    assert.ok(!store.tickets.some((t) => t.attendee_id === pt.id))
+  })
 })
