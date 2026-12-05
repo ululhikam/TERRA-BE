@@ -250,8 +250,11 @@ describe('TERRA Backend API v1 Integration Tests', () => {
       token: 'demo-token-organizer'
     })
     assert.equal(csvRes.status, 200)
+    assert.ok(csvRes.data.includes('"Asal Institusi"'))
+    assert.ok(csvRes.data.includes('"NIM / ID Anggota"'))
     assert.ok(csvRes.data.includes('Nadia Putri'))
     assert.ok(csvRes.data.includes('EVT26-9841-AB'))
+    assert.ok(csvRes.data.includes('\r\n'))
   })
 
   it('enforces OTP email verification on manual register, blocks unverified login, and allows changing email', async () => {

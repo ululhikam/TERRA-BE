@@ -18,10 +18,31 @@ router.use('/participants', requireAuth, requireOrganizerOrAdmin, requireActiveS
 
 function csvCell(val) {
   let str = String(val ?? '')
-  if (/^[=+\-@\t\r]/.test(str)) {
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+  if (/^[=+\-@\t\r]/.test(str) && !/^-\d+(\.\d+)?$/.test(str)) {
     str = `'${str}`
   }
   return `"${str.replace(/"/g, '""')}"`
+}
+
+function formatCsvPhone(phone) {
+  const raw = String(phone ?? '').trim()
+  if (!raw) return '-'
+  return raw.replace(/^\+62\s*/, '0').replace(/\s+/g, ' ').trim()
+}
+
+function formatCsvDateTime(value) {
+  if (!value) return '-'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return String(value)
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(d)
 }
 
 async function assertCanMutateParticipants(user, eventId, allowCheckinOnly = false) {
@@ -41,23 +62,47 @@ router.get('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, req
 
 router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
   const list = await db.listParticipants(req.params.id)
-  const header = 'Nama,Email,Telepon,Jenis Tiket,Kode Tiket,Status,Check-in\n'
+  const header = [
+    'No',
+    'Nama Lengkap',
+    'Email',
+    'No. WhatsApp',
+    'Asal Institusi',
+    'NIM / ID Anggota',
+    'Jenis Tiket',
+    'Kode Tiket',
+    'Status Registrasi',
+    'Status Kehadiran',
+    'Waktu Daftar'
+  ]
+    .map(csvCell)
+    .join(',')
   const rows = list
-    .map((p) =>
-      [
-        csvCell(p.full_name),
-        csvCell(p.email),
-        csvCell(p.phone || ''),
-        csvCell(p.ticket_type),
-        csvCell(p.ticket_code || ''),
-        csvCell(p.registration_status),
-        csvCell(p.checked_in ? 'Ya' : 'Belum')
-      ].join(',')
-    )
-    .join('\n')
+    .map((p, idx) => {
+      const reg = p?.registration_data && typeof p.registration_data === 'object' ? p.registration_data : {}
+      const institution = reg.institution || p?.institution || '-'
+      const memberId = reg.member_id || p?.member_id || '-'
+      return [
+        idx + 1,
+        p.full_name,
+        p.email,
+        formatCsvPhone(p.phone),
+        institution,
+        memberId,
+        p.ticket_type || '-',
+        p.ticket_code || '-',
+        p.registration_status || 'Confirmed',
+        p.checked_in ? 'Sudah Hadir' : 'Belum Check-in',
+        formatCsvDateTime(p.created_at)
+      ]
+        .map(csvCell)
+        .join(',')
+    })
+    .join('\r\n')
+  const csvBody = `\uFEFF${header}${rows ? `\r\n${rows}` : ''}`
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')
   res.setHeader('Content-Disposition', `attachment; filename="participants-${req.params.id}.csv"`)
-  return res.status(200).send(header + rows)
+  return res.status(200).send(csvBody)
 }))
 
 router.post('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), validateBody(participantCreateSchema), asyncHandler(async (req, res) => {
