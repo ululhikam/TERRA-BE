@@ -2092,7 +2092,7 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
   }
 
   const minOrder = Number(tkt.min_per_order || 1)
-  const maxOrder = Number(tkt.max_per_order || 10)
+  const maxOrder = Math.min(5, Number(tkt.max_per_order || 5))
   if (quantity < minOrder || quantity > maxOrder) {
     throw new AppError(
       `Jumlah tiket harus antara ${minOrder} sampai ${maxOrder} per transaksi.`,

@@ -232,7 +232,7 @@ export const ticketTypeSchema = z.object({
   benefits: z.string().optional(),
   terms: z.string().optional(),
   min_per_order: z.coerce.number().int().min(1).default(1),
-  max_per_order: z.coerce.number().int().min(1).default(5),
+  max_per_order: z.coerce.number().int().min(1).max(5).default(5),
   status: z.enum(['Draft', 'Scheduled', 'On Sale', 'Sold Out', 'Sales Ended', 'Disabled']).default('On Sale')
 })
 
@@ -247,7 +247,7 @@ export const orderCreateSchema = z
   .object({
     event_id: z.string().min(1),
     ticket_type_id: z.string().min(1),
-    quantity: z.coerce.number().int().min(1).max(20),
+    quantity: z.coerce.number().int().min(1).max(5),
     registration_data: z.record(z.any()).optional(),
     attendee: attendeeItemSchema.optional(),
     attendees: z.array(attendeeItemSchema).optional(),
