@@ -130,11 +130,11 @@ export async function upsertUser(payload) {
         role: targetRole,
         ...(targetRole === 'organizer'
           ? {
-              subscription_plan: payload.subscription_plan ?? 'unsubscribed',
-              subscription_status: payload.subscription_status ?? 'unpaid',
-              subscription_expires_at:
-                payload.subscription_expires_at !== undefined ? payload.subscription_expires_at : null
-            }
+            subscription_plan: payload.subscription_plan ?? 'unsubscribed',
+            subscription_status: payload.subscription_status ?? 'unpaid',
+            subscription_expires_at:
+              payload.subscription_expires_at !== undefined ? payload.subscription_expires_at : null
+          }
           : {})
       }
       store.users.push(next)
@@ -201,13 +201,13 @@ export async function upsertUser(payload) {
       is_suspended: Boolean(payload.is_suspended),
       ...(targetRole === 'organizer'
         ? {
-            subscription_plan: payload.subscription_plan || 'unsubscribed',
-            subscription_status: payload.subscription_status || 'unpaid',
-            subscription_expires_at:
-              payload.subscription_expires_at !== undefined
-                ? payload.subscription_expires_at
-                : null
-          }
+          subscription_plan: payload.subscription_plan || 'unsubscribed',
+          subscription_status: payload.subscription_status || 'unpaid',
+          subscription_expires_at:
+            payload.subscription_expires_at !== undefined
+              ? payload.subscription_expires_at
+              : null
+        }
         : {})
     }
   })
@@ -961,9 +961,9 @@ export async function listEventsForUser(user: any, { organization_id, status }: 
   const userEmail = String(user?.email || '').trim().toLowerCase()
   const memberIdentityFilter = user
     ? [
-        { user_id: user.id },
-        ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }] : [])
-      ]
+      { user_id: user.id },
+      ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }] : [])
+    ]
     : []
 
   const events = await prisma.event.findMany({
@@ -974,30 +974,30 @@ export async function listEventsForUser(user: any, { organization_id, status }: 
       ...(status ? { status } : {}),
       ...(!isAdmin
         ? {
-            OR: [
-              { created_by: user.id },
-              { organization: { created_by: user.id } },
-              {
-                organization: {
-                  members: {
-                    some: {
-                      status: 'active',
-                      role: { in: ['Owner', 'Admin'] },
-                      OR: memberIdentityFilter
-                    }
-                  }
-                }
-              },
-              {
-                teamMembers: {
+          OR: [
+            { created_by: user.id },
+            { organization: { created_by: user.id } },
+            {
+              organization: {
+                members: {
                   some: {
                     status: 'active',
+                    role: { in: ['Owner', 'Admin'] },
                     OR: memberIdentityFilter
                   }
                 }
               }
-            ]
-          }
+            },
+            {
+              teamMembers: {
+                some: {
+                  status: 'active',
+                  OR: memberIdentityFilter
+                }
+              }
+            }
+          ]
+        }
         : {})
     },
     include: {
@@ -1018,13 +1018,13 @@ export async function listEventsForUser(user: any, { organization_id, status }: 
         evt.created_by === user.id ||
         Boolean(
           org &&
-            (org.created_by === user.id ||
-              org.members?.some(
-                (m) =>
-                  m.status === 'active' &&
-                  (m.user_id === user.id || (userEmail && m.email?.toLowerCase() === userEmail)) &&
-                  ['Owner', 'Admin'].includes(m.role)
-              ))
+          (org.created_by === user.id ||
+            org.members?.some(
+              (m) =>
+                m.status === 'active' &&
+                (m.user_id === user.id || (userEmail && m.email?.toLowerCase() === userEmail)) &&
+                ['Owner', 'Admin'].includes(m.role)
+            ))
         )
       if (isOrgAdmin) {
         perms = ALL_EVENT_PERMISSIONS
@@ -2008,11 +2008,11 @@ export async function listOrdersByCustomer(customerId, userEmail = null) {
   return prisma.order.findMany({
     where: cleanEmail
       ? {
-          OR: [
-            { customer_id: customerId },
-            { customer: { email: { equals: cleanEmail, mode: 'insensitive' } } }
-          ]
-        }
+        OR: [
+          { customer_id: customerId },
+          { customer: { email: { equals: cleanEmail, mode: 'insensitive' } } }
+        ]
+      }
       : { customer_id: customerId },
     orderBy: { created_at: 'desc' }
   })
@@ -2933,13 +2933,13 @@ export async function listTicketsByCustomer(customerId, userEmail = null) {
   return prisma.ticket.findMany({
     where: cleanEmail
       ? {
-          order: {
-            OR: [
-              { customer_id: customerId },
-              { customer: { email: { equals: cleanEmail, mode: 'insensitive' } } }
-            ]
-          }
+        order: {
+          OR: [
+            { customer_id: customerId },
+            { customer: { email: { equals: cleanEmail, mode: 'insensitive' } } }
+          ]
         }
+      }
       : { order: { customer_id: customerId } },
     orderBy: { issued_at: 'desc' }
   })
@@ -3083,8 +3083,8 @@ export async function validateOrCheckIn(codeOrQr, station, operatorId, commitChe
     const updatedTicket = await tx.ticket.findUnique({ where: { id: ticket.id } })
     const remainingUnused = ticket.attendee_id
       ? await tx.ticket.count({
-          where: { attendee_id: ticket.attendee_id, status: { in: ['Active', 'Pending'] } }
-        })
+        where: { attendee_id: ticket.attendee_id, status: { in: ['Active', 'Pending'] } }
+      })
       : 0
     if (remainingUnused === 0) {
       await tx.participant.updateMany({
@@ -3144,12 +3144,12 @@ export async function listParticipants(eventId: string, { search, checked_in }: 
       ...(checked_in === 'false' ? { checked_in: false } : {}),
       ...(search
         ? {
-            OR: [
-              { full_name: { contains: String(search), mode: 'insensitive' } },
-              { email: { contains: String(search), mode: 'insensitive' } },
-              { ticket_code: { contains: String(search), mode: 'insensitive' } }
-            ]
-          }
+          OR: [
+            { full_name: { contains: String(search), mode: 'insensitive' } },
+            { email: { contains: String(search), mode: 'insensitive' } },
+            { ticket_code: { contains: String(search), mode: 'insensitive' } }
+          ]
+        }
         : {})
     },
     orderBy: { created_at: 'desc' }
@@ -3899,11 +3899,11 @@ export async function listMarketplaceEvents({
     ...(andClauses.length ? { AND: andClauses } : {}),
     ...(date_from || date_to
       ? {
-          start_at: {
-            ...(date_from ? { gte: String(date_from) } : {}),
-            ...(date_to ? { lte: `${String(date_to).slice(0, 10)}T23:59:59Z` } : {})
-          }
+        start_at: {
+          ...(date_from ? { gte: String(date_from) } : {}),
+          ...(date_to ? { lte: `${String(date_to).slice(0, 10)}T23:59:59Z` } : {})
         }
+      }
       : {})
   }
 
@@ -4047,7 +4047,8 @@ export async function listMarketplaceOrganizers() {
       description: org.description,
       logo_url: org.logo_url,
       cover_url: org.cover_url,
-      is_verified: org.is_verified,
+      verification_status: org.verification_status || (org.is_verified ? 'verified' : 'pending'),
+      is_verified: org.verification_status === 'verified' || Boolean(org.is_verified),
       event_count: pubEvents.filter((e) => e.organization_id === org.id).length
     }))
   }
@@ -4061,7 +4062,7 @@ export async function listMarketplaceOrganizers() {
       description: true,
       logo_url: true,
       cover_url: true,
-      is_verified: true,
+      verification_status: true,
       _count: {
         select: {
           events: {
@@ -4071,7 +4072,11 @@ export async function listMarketplaceOrganizers() {
       }
     }
   })
-  return orgs.map(({ _count, ...org }) => ({ ...org, event_count: _count?.events || 0 }))
+  return orgs.map(({ _count, ...org }) => ({
+    ...org,
+    is_verified: org.verification_status === 'verified',
+    event_count: _count?.events || 0
+  }))
 }
 
 export async function getPublicEventBySlugOrId(slug) {
@@ -4979,16 +4984,16 @@ export async function adminCreateOrganization(data: Record<string, any>) {
       created_by: owner?.id || null,
       ...(owner
         ? {
-            members: {
-              create: {
-                user_id: owner.id,
-                name: owner.full_name,
-                email: owner.email,
-                role: 'Owner',
-                status: 'active'
-              }
+          members: {
+            create: {
+              user_id: owner.id,
+              name: owner.full_name,
+              email: owner.email,
+              role: 'Owner',
+              status: 'active'
             }
           }
+        }
         : {})
     },
     include: { members: true }
@@ -5298,24 +5303,24 @@ export async function listEventCompanionPosts(slugOrId) {
 
   const [paidOrders, participants] = authorIds.length || authorEmails.length
     ? await Promise.all([
-        authorIds.length
-          ? prisma.order.findMany({
-              where: { event_id: evt.id, order_status: { not: 'Cancelled' }, customer_id: { in: authorIds } },
-              select: { customer_id: true }
-            })
-          : Promise.resolve([]),
-        prisma.participant.findMany({
-          where: {
-            event_id: evt.id,
-            registration_status: { not: 'Cancelled' },
-            OR: [
-              ...(authorIds.length ? [{ user_id: { in: authorIds } }] : []),
-              ...(authorEmails.length ? [{ email: { in: authorEmails } }] : [])
-            ]
-          },
-          select: { user_id: true, email: true }
+      authorIds.length
+        ? prisma.order.findMany({
+          where: { event_id: evt.id, order_status: { not: 'Cancelled' }, customer_id: { in: authorIds } },
+          select: { customer_id: true }
         })
-      ])
+        : Promise.resolve([]),
+      prisma.participant.findMany({
+        where: {
+          event_id: evt.id,
+          registration_status: { not: 'Cancelled' },
+          OR: [
+            ...(authorIds.length ? [{ user_id: { in: authorIds } }] : []),
+            ...(authorEmails.length ? [{ email: { in: authorEmails } }] : [])
+          ]
+        },
+        select: { user_id: true, email: true }
+      })
+    ])
     : [[], []]
 
   const holderIds = new Set([
