@@ -12,6 +12,7 @@ import { validateBody, validateQuery } from '../middleware/validate.middleware.j
 import {
   eventCreateSchema,
   eventUpdateSchema,
+  checkoutFormConfigSchema,
   eventsListQuerySchema,
   moduleConfigSchema,
   bulkModulesSchema,
@@ -84,6 +85,24 @@ router.patch('/events/:id', requireAuth, requireOrganizerOrAdmin, requireActiveS
   const evt = await db.updateEvent(req.params.id, rest, schedules, req.user.id)
   return sendSuccess(res, evt, 'Data event diperbarui.')
 }))
+
+router.patch(
+  '/events/:id/checkout-form',
+  requireAuth,
+  requireOrganizerOrAdmin,
+  requireActiveSubscription,
+  requireEventPermission('Manage Tickets'),
+  validateBody(checkoutFormConfigSchema),
+  asyncHandler(async (req, res) => {
+    const evt = await db.updateEvent(
+      req.params.id,
+      { checkout_form_config: req.validatedBody },
+      undefined,
+      req.user.id
+    )
+    return sendSuccess(res, evt, 'Pengaturan form checkout berhasil diperbarui.')
+  })
+)
 
 router.delete('/events/:id', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
   const result = await db.softDeleteEvent(req.params.id)

@@ -375,4 +375,132 @@ describe('TERRA Security & Business Rule Verification Suite', () => {
     })
     assert.equal(submitResp.status, 201)
   })
+
+  it('enforces EO checkout form config and rejects duplicate attendee identities across multi-ticket orders', async () => {
+    // Configure evt-1 checkout form: institution & member_id required + custom select field
+    const cfgRes = await request('/events/evt-1/checkout-form', {
+      method: 'PATCH',
+      token: 'demo-token-organizer',
+      body: {
+        institution_mode: 'required',
+        institution_label: 'Asal Institusi',
+        member_id_mode: 'required',
+        member_id_label: 'NIM / ID',
+        custom_fields: [
+          {
+            id: 'prodi',
+            key: 'prodi',
+            label: 'Program Studi',
+            type: 'select',
+            required: true,
+            options: ['Informatika', 'Teknik Sipil']
+          }
+        ]
+      }
+    })
+    assert.equal(cfgRes.status, 200)
+    assert.equal(cfgRes.data.data.checkout_form_config.institution_mode, 'required')
+    assert.equal(cfgRes.data.data.checkout_form_config.member_id_mode, 'required')
+
+    // Missing required institution/member_id -> 400 CHECKOUT_FIELD_REQUIRED
+    const missingFieldRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-1',
+        quantity: 1,
+        attendees: [
+          {
+            full_name: 'Peserta Tanpa NIM',
+            email: 'nonim@example.com',
+            phone: '08123450001'
+          }
+        ]
+      }
+    })
+    assert.equal(missingFieldRes.status, 400)
+    assert.equal(missingFieldRes.data.error.code, 'CHECKOUT_FIELD_REQUIRED')
+
+    // Duplicate email/phone/member_id across 2 tickets -> 400 DUPLICATE_ATTENDEE_IDENTITY
+    const dupRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-1',
+        quantity: 2,
+        attendees: [
+          {
+            full_name: 'Peserta Satu',
+            email: 'same@example.com',
+            phone: '08123450011',
+            registration_data: { institution: 'UST', member_id: '2023001', prodi: 'Informatika' }
+          },
+          {
+            full_name: 'Peserta Dua',
+            email: 'same@example.com',
+            phone: '08123450022',
+            registration_data: { institution: 'UST', member_id: '2023002', prodi: 'Teknik Sipil' }
+          }
+        ]
+      }
+    })
+    assert.equal(dupRes.status, 400)
+    assert.equal(dupRes.data.error.code, 'DUPLICATE_ATTENDEE_IDENTITY')
+
+    // Duplicate normalized phone (+62 vs 0) -> 400 DUPLICATE_ATTENDEE_IDENTITY
+    const dupPhoneRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-1',
+        quantity: 2,
+        attendees: [
+          {
+            full_name: 'Peserta Satu',
+            email: 'p1@example.com',
+            phone: '08123450011',
+            registration_data: { institution: 'UST', member_id: '2023001', prodi: 'Informatika' }
+          },
+          {
+            full_name: 'Peserta Dua',
+            email: 'p2@example.com',
+            phone: '+62 812-3450-011',
+            registration_data: { institution: 'UST', member_id: '2023002', prodi: 'Teknik Sipil' }
+          }
+        ]
+      }
+    })
+    assert.equal(dupPhoneRes.status, 400)
+    assert.equal(dupPhoneRes.data.error.code, 'DUPLICATE_ATTENDEE_IDENTITY')
+
+    // Valid unique multi-ticket order with all required & custom fields -> 201
+    const okRes = await request('/orders', {
+      method: 'POST',
+      token: 'demo-token-customer',
+      body: {
+        event_id: 'evt-1',
+        ticket_type_id: 'tkt-1',
+        quantity: 2,
+        attendees: [
+          {
+            full_name: 'Peserta Satu',
+            email: 'unik1@example.com',
+            phone: '08123450111',
+            registration_data: { institution: 'UST', member_id: '2023101', prodi: 'Informatika' }
+          },
+          {
+            full_name: 'Peserta Dua',
+            email: 'unik2@example.com',
+            phone: '08123450222',
+            registration_data: { institution: 'UST', member_id: '2023102', prodi: 'Teknik Sipil' }
+          }
+        ]
+      }
+    })
+    assert.equal(okRes.status, 201)
+    assert.equal(okRes.data.data.tickets.length, 2)
+  })
 })

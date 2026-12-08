@@ -182,9 +182,10 @@ model Event {
   contact_email      String?
   contact_phone      String?
   parent_event_id    String?
-  theme_color        String?
-  faq                Json      @default("[]")
-  enabled_modules    Json      @default("[\"event_profile\",\"timeline\",\"tasks\",\"team\",\"ticketing\",\"participants\",\"check_in\",\"finance\",\"vendors\",\"sponsors\",\"documents\",\"reports\",\"feedback\"]")
+  theme_color          String?
+  faq                  Json      @default("[]")
+  checkout_form_config Json      @default("{}")
+  enabled_modules      Json      @default("[\"event_profile\",\"timeline\",\"tasks\",\"team\",\"ticketing\",\"participants\",\"check_in\",\"finance\",\"vendors\",\"sponsors\",\"documents\",\"reports\",\"feedback\"]")
   created_by         String?
   published_at       DateTime?
   deleted_at         DateTime?

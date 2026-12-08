@@ -61,7 +61,13 @@ router.get('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, req
 }))
 
 router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Participants'), requireEventModule('participants'), asyncHandler(async (req, res) => {
-  const list = await db.listParticipants(req.params.id)
+  const [evt, list] = await Promise.all([
+    db.getEventOrThrow(req.params.id).catch(() => null),
+    db.listParticipants(req.params.id)
+  ])
+  const customFields = Array.isArray((evt as any)?.checkout_form_config?.custom_fields)
+    ? (evt as any).checkout_form_config.custom_fields
+    : []
   const header = [
     'No',
     'Nama Lengkap',
@@ -69,6 +75,7 @@ router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdm
     'No. WhatsApp',
     'Asal Institusi',
     'NIM / ID Anggota',
+    ...customFields.map((f: any) => f.label || f.key),
     'Jenis Tiket',
     'Kode Tiket',
     'Status Registrasi',
@@ -82,6 +89,11 @@ router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdm
       const reg = p?.registration_data && typeof p.registration_data === 'object' ? p.registration_data : {}
       const institution = reg.institution || p?.institution || '-'
       const memberId = reg.member_id || p?.member_id || '-'
+      const customVals = customFields.map((f: any) => {
+        const val = reg[f.key]
+        if (f.type === 'checkbox') return val === true ? 'Ya' : 'Tidak'
+        return val !== undefined && val !== null && String(val).trim() !== '' ? String(val) : '-'
+      })
       return [
         idx + 1,
         p.full_name,
@@ -89,6 +101,7 @@ router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdm
         formatCsvPhone(p.phone),
         institution,
         memberId,
+        ...customVals,
         p.ticket_type || '-',
         p.ticket_code || '-',
         p.registration_status || 'Confirmed',

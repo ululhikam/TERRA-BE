@@ -10,6 +10,7 @@ import {
 } from '../utils/crypto.js'
 import { parseTicketQrPayload } from '../utils/qrcode.js'
 import { filterEventsByDeepSearch } from '../utils/deepSearch.js'
+import { normalizeCheckoutFormConfig, validateOrderAttendees } from '../utils/checkoutForm.js'
 import { AppError } from '../utils/response.js'
 
 export const ALL_EVENT_PERMISSIONS = [
@@ -918,6 +919,7 @@ function formatPrismaEvent(evt, permissions = undefined) {
     gallery: asArray(evt.gallery),
     speakers: asArray(evt.speakers),
     enabled_modules: asArray(evt.enabled_modules),
+    checkout_form_config: normalizeCheckoutFormConfig(evt.checkout_form_config),
     ...(permissions !== undefined ? { my_permissions: permissions } : {})
   }
 }
@@ -1063,6 +1065,7 @@ export async function getEnrichedEvent(eventId, user = null) {
     ])
     return {
       ...evt,
+      checkout_form_config: normalizeCheckoutFormConfig(evt.checkout_form_config),
       organization: store.organizations.find((o) => o.id === evt.organization_id) || null,
       ticket_types: store.ticketTypes.filter((t) => t.event_id === evt.id),
       schedules: store.schedules.filter((s) => s.event_id === evt.id),
@@ -1094,6 +1097,7 @@ export async function createEvent(data, user) {
       parent_event_id: data.parent_event_id || null,
       theme_color: data.theme_color || null,
       faq: data.faq || [],
+      checkout_form_config: normalizeCheckoutFormConfig(data.checkout_form_config),
       status: 'Draft',
       publication_status: 'Unpublished',
       is_featured: false,
@@ -1131,6 +1135,7 @@ export async function createEvent(data, user) {
       gallery: data.gallery || [],
       speakers: data.speakers || [],
       faq: data.faq || [],
+      checkout_form_config: normalizeCheckoutFormConfig(data.checkout_form_config),
       theme_color: data.theme_color || null,
       location_type: data.location_type || 'offline',
       location_name: data.location_name || null,
@@ -1160,10 +1165,14 @@ export async function createEvent(data, user) {
 }
 
 export async function updateEvent(eventId, patch, schedules, userId = null) {
+  const normalizedPatch =
+    patch && patch.checkout_form_config !== undefined
+      ? { ...patch, checkout_form_config: normalizeCheckoutFormConfig(patch.checkout_form_config) }
+      : patch
   if (!usePrisma()) {
     const evt = store.getEvent(eventId)
     const wasCancelled = evt.status === 'Cancelled'
-    Object.assign(evt, patch)
+    Object.assign(evt, normalizedPatch)
     if (Array.isArray(schedules)) {
       store.schedules = store.schedules.filter((s) => s.event_id !== evt.id)
       const mapped = schedules.map((s, idx) => ({
@@ -1220,7 +1229,7 @@ export async function updateEvent(eventId, patch, schedules, userId = null) {
     eventTitle = patch?.title || evt.title
     cancelledNow = evt.status !== 'Cancelled' && patch?.status === 'Cancelled'
 
-    await tx.event.update({ where: { id: eventId }, data: patch })
+    await tx.event.update({ where: { id: eventId }, data: normalizedPatch })
 
     if (Array.isArray(schedules)) {
       await tx.eventSchedule.deleteMany({ where: { event_id: eventId } })
@@ -2091,6 +2100,8 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
       'INVALID_TICKET_QUANTITY'
     )
   }
+
+  validateOrderAttendees(evt.checkout_form_config, quantity, attendee, attendees)
 
   // Resolve FK-safe customer_id outside the atomic write transaction
   let resolvedCustomerId = null
@@ -4110,6 +4121,7 @@ export async function getPublicEventBySlugOrId(slug) {
     const platform_fee_percent = await pricingDb.getTicketingAdminFeePercent()
     return {
       ...evt,
+      checkout_form_config: normalizeCheckoutFormConfig(evt.checkout_form_config),
       organization: store.organizations.find((o) => o.id === evt.organization_id) || null,
       ticket_types: store.ticketTypes.filter((t) => t.event_id === evt.id && t.status !== 'Disabled'),
       schedules: store.schedules.filter((s) => s.event_id === evt.id && s.visibility === 'public'),

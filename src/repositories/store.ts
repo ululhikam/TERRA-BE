@@ -7,6 +7,7 @@ import {
   slugify
 } from '../utils/crypto.js'
 import { parseTicketQrPayload } from '../utils/qrcode.js'
+import { validateOrderAttendees } from '../utils/checkoutForm.js'
 
 export const DEFAULT_TICKETING_ADMIN_FEE_PERCENT = 5
 
@@ -1224,6 +1225,8 @@ class BackendStore {
         'INVALID_TICKET_QUANTITY'
       )
     }
+
+    validateOrderAttendees(evt.checkout_form_config, quantity, attendee, attendees)
 
     const remaining = tkt.quantity - tkt.sold_quantity
     if (remaining < quantity) {

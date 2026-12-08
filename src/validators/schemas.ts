@@ -75,6 +75,24 @@ export const scheduleItemSchema = z.object({
   visibility: z.enum(['public', 'internal']).nullish().transform((v) => v || 'public')
 })
 
+export const checkoutCustomFieldSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  key: z.string().trim().min(1).max(64).regex(/^[a-z0-9_]+$/i, 'Key field hanya boleh huruf, angka, dan underscore.'),
+  label: z.string().trim().min(1, 'Label field wajib diisi.').max(120),
+  type: z.enum(['text', 'select', 'number', 'checkbox']).default('text'),
+  required: z.boolean().default(false),
+  placeholder: z.string().trim().max(160).optional().default(''),
+  options: z.array(z.string().trim().min(1).max(120)).max(30).optional().default([])
+})
+
+export const checkoutFormConfigSchema = z.object({
+  institution_mode: z.enum(['required', 'optional', 'hidden']).default('optional'),
+  institution_label: z.string().trim().max(120).optional().default('Instansi / Fakultas'),
+  member_id_mode: z.enum(['required', 'optional', 'hidden']).default('optional'),
+  member_id_label: z.string().trim().max(120).optional().default('NIM / ID Anggota'),
+  custom_fields: z.array(checkoutCustomFieldSchema).max(15).default([])
+})
+
 export const eventCreateSchema = z.object({
   organization_id: z.string().min(1),
   parent_event_id: z.string().nullable().optional(),
@@ -95,7 +113,8 @@ export const eventCreateSchema = z.object({
   timezone: z.string().default('Asia/Jakarta'),
   capacity: z.coerce.number().int().min(0).default(100),
   visibility: z.enum(['public', 'private', 'unlisted']).default('public'),
-  theme_color: z.string().nullish()
+  theme_color: z.string().nullish(),
+  checkout_form_config: checkoutFormConfigSchema.optional()
 })
 
 export const eventUpdateSchema = eventCreateSchema
