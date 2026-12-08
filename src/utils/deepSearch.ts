@@ -142,11 +142,19 @@ export function buildEventSearchHaystack(evt: any) {
   return { title, speakers, location, meta }
 }
 
+const shortTermRegexCache = new Map<string, RegExp>()
+
 function includesTerm(haystackText: string, term: string): boolean {
   if (!haystackText || !term) return false
   if (term.length <= 3) {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return new RegExp(`(^|\\s|-)${escaped}(\\s|-|$)`).test(haystackText)
+    let rx = shortTermRegexCache.get(term)
+    if (!rx) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      rx = new RegExp(`(^|\\s|-)${escaped}(\\s|-|$)`)
+      if (shortTermRegexCache.size > 500) shortTermRegexCache.clear()
+      shortTermRegexCache.set(term, rx)
+    }
+    return rx.test(haystackText)
   }
   return haystackText.includes(term)
 }
@@ -162,10 +170,10 @@ export function matchesLocationFilter(evt: any, locationQuery: string): boolean 
 }
 
 export function scoreEventForQuery(evt: any, q: string): number {
-  const normalizedQ = normalizeText(q)
+  const normalizedQ = normalizeText(String(q || '').slice(0, 100))
   if (!normalizedQ) return 1
 
-  const rawTokens = normalizedQ.split(' ').filter(Boolean)
+  const rawTokens = normalizedQ.split(' ').filter(Boolean).slice(0, 10)
   const meaningful = rawTokens.filter((t) => !STOP_WORDS.has(t))
   const tokens = meaningful.length ? meaningful : rawTokens
 

@@ -691,8 +691,10 @@ export async function createOrGetBillingSnapSession(txId: string, user: any, { f
     localId: txRecord.id
   })
 
+  const nextExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
   await pricingDb.updateBillingPaymentSession(txRecord.id, {
     ...(txRecord.status === 'Expired' || forceNew ? { status: 'Pending' } : {}),
+    expires_at: nextExpiresAt,
     payment_provider: 'midtrans',
     payment_method: 'payment_gateway',
     payment_token: snap.token,
@@ -727,6 +729,36 @@ export async function applyMidtransStateToOrder(order: any, normalizedState: str
         transaction_id: gatewayPayload.transaction_id || null
       }
     })
+    if (settled.cancelledConflict) {
+      const conflictOrderId = String(gatewayPayload?.order_id || order.order_number || '').trim()
+      console.error('[CRITICAL Late Midtrans Settlement on Cancelled Order]', {
+        order_id: order.id,
+        order_number: order.order_number,
+        midtrans_order_id: conflictOrderId,
+        transaction_id: gatewayPayload?.transaction_id || null,
+        gross_amount: gatewayPayload?.gross_amount || order.total
+      })
+      if (conflictOrderId) {
+        await paymentAttemptsDb
+          .updatePaymentAttempt(conflictOrderId, {
+            status: 'late_settlement_conflict',
+            raw_status: {
+              conflict: 'late_settlement_on_cancelled_order',
+              detected_at: new Date().toISOString()
+            }
+          })
+          .catch(() => {})
+      }
+      return {
+        payment_state: 'late_payment',
+        already_settled: false,
+        cancelled_conflict: true,
+        needs_review: true,
+        processing_result: 'late_settlement_conflict',
+        order: settled.order,
+        tickets: []
+      }
+    }
     try {
       const dispatched = await ticketingService.dispatchSettledOrderEmailAndQr(settled, fallbackUser)
       return {
@@ -765,6 +797,19 @@ export async function applyMidtransStateToOrder(order: any, normalizedState: str
       payment_state: normalizedState,
       already_settled: false,
       order: expiredRes.order,
+      tickets
+    }
+  }
+
+  if (
+    order.order_status === 'Confirmed' ||
+    ['Paid', 'Verified', 'Not Required'].includes(String(order.payment_status || ''))
+  ) {
+    const tickets = await ticketingService.listOrderTicketsWithQr(order.id).catch(() => [])
+    return {
+      payment_state: 'settled',
+      already_settled: true,
+      order,
       tickets
     }
   }
@@ -1251,56 +1296,7 @@ export async function processMidtransWebhook(payload: Record<string, any>) {
   let effectiveEventKey = eventKey
 
   try {
-    try {
-      verifyMidtransSignature(payload)
-    } catch (sigErr: any) {
-      if (sigErr?.code !== 'INVALID_WEBHOOK_SIGNATURE' || !isMidtransConfigured()) {
-        throw sigErr
-      }
-
-      let gatewayStatus: Record<string, any> | null = null
-      try {
-        gatewayStatus = await fetchMidtransTransactionStatus(midtransOrderId)
-      } catch {
-        throw sigErr
-      }
-
-      if (
-        !gatewayStatus ||
-        gatewayStatus.not_yet_submitted === true ||
-        String(gatewayStatus.status_code || '') === '404' ||
-        String(gatewayStatus.order_id || '').trim() !== midtransOrderId
-      ) {
-        throw sigErr
-      }
-
-      const gatewayMerchantId = String(gatewayStatus.merchant_id || '').trim()
-      if (env.midtransMerchantId && gatewayMerchantId && gatewayMerchantId !== env.midtransMerchantId) {
-        throw new AppError('Merchant ID webhook Midtrans tidak cocok.', 401, 'INVALID_MERCHANT_ID')
-      }
-
-      const incomingTxId = String(payload?.transaction_id || '').trim()
-      const gatewayTxId = String(gatewayStatus.transaction_id || '').trim()
-      if (incomingTxId && gatewayTxId && incomingTxId !== gatewayTxId) {
-        throw sigErr
-      }
-
-      console.warn('[Midtrans Webhook Verified via Status API]', {
-        order_id: midtransOrderId,
-        incoming_status: payload?.transaction_status,
-        verified_status: gatewayStatus?.transaction_status
-      })
-
-      effectivePayload = gatewayStatus
-      effectiveState = mapMidtransTransactionState(effectivePayload || {})
-      effectiveAmount = roundAmount(effectivePayload?.gross_amount)
-      effectiveEventKey = paymentAttemptsDb.buildPaymentEventKey({
-        gatewayOrderId: midtransOrderId,
-        transactionStatus: effectivePayload?.transaction_status,
-        transactionId: effectivePayload?.transaction_id,
-        refundChargebackId: effectivePayload?.refund_chargeback_id
-      })
-    }
+    verifyMidtransSignature(payload)
 
     console.info('[Midtrans Webhook]', {
       order_id: midtransOrderId,

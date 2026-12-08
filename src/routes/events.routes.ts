@@ -8,10 +8,11 @@ import {
   requireOrganizerOrAdmin
 } from '../middleware/role.middleware.js'
 import { requireEventModule } from '../middleware/module.middleware.js'
-import { validateBody } from '../middleware/validate.middleware.js'
+import { validateBody, validateQuery } from '../middleware/validate.middleware.js'
 import {
   eventCreateSchema,
   eventUpdateSchema,
+  eventsListQuerySchema,
   moduleConfigSchema,
   bulkModulesSchema,
   teamMemberSchema
@@ -24,10 +25,8 @@ import { sendSuccess, AppError, asyncHandler } from '../utils/response.js'
 
 const router = Router()
 
-router.use('/events', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
-
-router.get('/events', requireAuth, requireOrganizerOrAdmin, asyncHandler(async (req, res) => {
-  const { organization_id, status } = req.query
+router.get('/events', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, validateQuery(eventsListQuerySchema), asyncHandler(async (req, res) => {
+  const { organization_id, status } = req.validatedQuery
   const list = await db.listEventsForUser(req.user, { organization_id, status })
   return sendSuccess(res, list)
 }))
@@ -58,22 +57,26 @@ router.post('/events', requireAuth, requireOrganizerOrAdmin, requireDirectOrgani
   return sendSuccess(res, evt, 'Event berhasil dibuat.', 201)
 }))
 
-router.get('/events/:id', requireAuth, requireOrganizerOrAdmin, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   const evt = await db.getEnrichedEvent(req.params.id, req.user)
   return sendSuccess(res, evt)
 }))
 
-router.get('/events/:id/activity-logs', requireAuth, requireOrganizerOrAdmin, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/activity-logs', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listEventActivityLogs(req.params.id))
 }))
 
-router.patch('/events/:id', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(eventUpdateSchema), asyncHandler(async (req, res) => {
+router.patch('/events/:id', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), validateBody(eventUpdateSchema), asyncHandler(async (req, res) => {
   const { schedules, ...rest } = req.validatedBody
+  const current = await db.getEventOrThrow(req.params.id)
+  if (req.user.role !== 'admin' && current.publication_status === 'Suspended' && (rest.status !== undefined || (rest as any).publication_status !== undefined)) {
+    throw new AppError('Event sedang ditangguhkan oleh Admin dan statusnya tidak dapat diubah.', 403, 'EVENT_SUSPENDED')
+  }
   if (rest.parent_event_id) {
-    const [current, parent] = await Promise.all([
-      db.getEventOrThrow(req.params.id),
-      db.getEventOrThrow(rest.parent_event_id)
-    ])
+    if (rest.parent_event_id === req.params.id) {
+      throw new AppError('Event tidak dapat menjadi parent bagi dirinya sendiri.', 400, 'INVALID_PARENT_EVENT')
+    }
+    const parent = await db.getEventOrThrow(rest.parent_event_id)
     if (parent.organization_id !== current.organization_id) {
       throw new AppError('Parent event harus berasal dari organisasi yang sama.', 403, 'FORBIDDEN_PARENT_EVENT')
     }
@@ -82,12 +85,28 @@ router.patch('/events/:id', requireAuth, requireOrganizerOrAdmin, requireEventPe
   return sendSuccess(res, evt, 'Data event diperbarui.')
 }))
 
-router.delete('/events/:id', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+router.delete('/events/:id', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
   const result = await db.softDeleteEvent(req.params.id)
   return sendSuccess(res, result, 'Event berhasil dihapus.')
 }))
 
-router.post('/events/:id/duplicate', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+router.post('/events/:id/duplicate', requireAuth, requireOrganizerOrAdmin, requireDirectOrganizerSubscription, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+  if (req.user.role !== 'admin') {
+    const sourceEvt = await db.getEventOrThrow(req.params.id)
+    const { org, allowed } = await db.isOrgMember(sourceEvt.organization_id, req.user)
+    if (!allowed) {
+      throw new AppError('Anda tidak terdaftar sebagai anggota organisasi ini.', 403, 'FORBIDDEN_ORG')
+    }
+    const isCreator = org.created_by === req.user.id
+    const orgMember = (org.members || []).find(
+      (m: any) =>
+        m.status === 'active' &&
+        (m.user_id === req.user.id || (req.user.email && m.email?.toLowerCase() === req.user.email.toLowerCase()))
+    )
+    if (!isCreator && !['Owner', 'Admin', 'Manager'].includes(orgMember?.role || '')) {
+      throw new AppError('Hanya Owner, Admin, atau Manager organisasi yang dapat menduplikasi event.', 403, 'ORG_ROLE_FORBIDDEN')
+    }
+  }
   const copy = await db.duplicateEvent(req.params.id, req.user)
   return sendSuccess(res, copy, 'Event berhasil diduplikasi.', 201)
 }))
@@ -109,17 +128,17 @@ async function publishEventDirectly(eventId: string, userId: string) {
   )
 }
 
-router.post('/events/:id/submit-review', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+router.post('/events/:id/submit-review', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
   const evt = await publishEventDirectly(req.params.id, req.user.id)
   return sendSuccess(res, evt, 'Event dipublikasikan ke marketplace.')
 }))
 
-router.post('/events/:id/publish', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+router.post('/events/:id/publish', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
   const evt = await publishEventDirectly(req.params.id, req.user.id)
   return sendSuccess(res, evt, 'Event dipublikasikan ke marketplace.')
 }))
 
-router.post('/events/:id/unpublish', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
+router.post('/events/:id/unpublish', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), asyncHandler(async (req, res) => {
   const current = await db.getEventOrThrow(req.params.id)
   if (current.publication_status === 'Suspended' && req.user.role !== 'admin') {
     throw new AppError('Event yang ditangguhkan oleh Admin tidak dapat diubah status publikasinya.', 403, 'EVENT_SUSPENDED')
@@ -129,7 +148,7 @@ router.post('/events/:id/unpublish', requireAuth, requireOrganizerOrAdmin, requi
 }))
 
 // Event Modules Configuration
-router.get('/events/:id/modules', requireAuth, requireOrganizerOrAdmin, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/modules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   const [evt, entitlement] = await Promise.all([
     db.getEventOrThrow(req.params.id),
     pricingDb.ensureEventEntitlement(req.params.id)
@@ -144,36 +163,42 @@ router.get('/events/:id/modules', requireAuth, requireOrganizerOrAdmin, requireE
   return sendSuccess(res, { event_id: evt.id, enabled_modules: evt.enabled_modules, entitlement, modules })
 }))
 
-router.put('/events/:id/modules', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(bulkModulesSchema), asyncHandler(async (req, res) => {
+router.put('/events/:id/modules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), validateBody(bulkModulesSchema), asyncHandler(async (req, res) => {
   const enabled = await db.setEventModules(req.params.id, req.validatedBody.enabled_modules, req.user)
   return sendSuccess(res, { enabled_modules: enabled }, 'Konfigurasi modul disimpan.')
 }))
 
-router.get('/events/:id/modules/:moduleKey', requireAuth, requireOrganizerOrAdmin, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/modules/:moduleKey', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), asyncHandler(async (req, res) => {
   const evt = await db.getEventOrThrow(req.params.id)
   const mod = MODULE_CATALOG.find((m) => m.key === req.params.moduleKey)
   if (!mod) throw new AppError('Modul tidak ditemukan.', 404, 'INVALID_MODULE')
   return sendSuccess(res, { ...mod, is_enabled: evt.enabled_modules.includes(mod.key) })
 }))
 
-router.patch('/events/:id/modules/:moduleKey', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(moduleConfigSchema), asyncHandler(async (req, res) => {
+router.patch('/events/:id/modules/:moduleKey', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Edit Event'), validateBody(moduleConfigSchema), asyncHandler(async (req, res) => {
   const enabledModules = await db.toggleEventModule(
     req.params.id,
     req.params.moduleKey,
     req.validatedBody.is_enabled,
-    req.user.id
+    req.user
   )
   return sendSuccess(res, { enabled_modules: enabledModules }, 'Status modul diperbarui.')
 }))
 
 // Team & Access Management per Event
-router.get('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireEventModule('team'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), requireEventModule('team'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listTeamMembers(req.params.id))
 }))
 
 async function assertSafeTeamMutation(eventId: string, actor: any, requestedRole?: string, targetMemberId?: string) {
   if (actor.role === 'admin') return
-  if (['Owner', 'Admin'].includes(String(requestedRole || ''))) {
+  const members = targetMemberId ? await db.listTeamMembers(eventId) : []
+  const target = targetMemberId ? (members || []).find((m: any) => m.id === targetMemberId) : null
+  const touchesPrivilegedRole =
+    ['Owner', 'Admin'].includes(String(requestedRole || '')) ||
+    ['Owner', 'Admin'].includes(String(target?.role || ''))
+
+  if (touchesPrivilegedRole) {
     const evt = await db.getEventOrThrow(eventId)
     const { org } = await db.isOrgMember(evt.organization_id, actor)
     const isOrgOwnerOrAdmin =
@@ -186,23 +211,19 @@ async function assertSafeTeamMutation(eventId: string, actor: any, requestedRole
           ['Owner', 'Admin'].includes(m.role)
       )
     if (!isOrgOwnerOrAdmin) {
-      throw new AppError('Hanya Owner atau Admin organisasi yang dapat menetapkan role Owner/Admin.', 403, 'FORBIDDEN_ROLE_ASSIGNMENT')
+      throw new AppError('Hanya Owner atau Admin organisasi yang dapat mengubah atau menetapkan role Owner/Admin.', 403, 'FORBIDDEN_ROLE_ASSIGNMENT')
     }
   }
-  if (targetMemberId) {
-    const members = await db.listTeamMembers(eventId)
-    const target = (members || []).find((m: any) => m.id === targetMemberId)
-    if (
-      target &&
-      ((target.user_id && target.user_id === actor.id) ||
-        (actor.email && target.email?.toLowerCase() === actor.email.toLowerCase()))
-    ) {
-      throw new AppError('Anda tidak dapat mengubah hak akses akun Anda sendiri.', 403, 'FORBIDDEN_SELF_ESCALATION')
-    }
+  if (
+    target &&
+    ((target.user_id && target.user_id === actor.id) ||
+      (actor.email && target.email?.toLowerCase() === actor.email.toLowerCase()))
+  ) {
+    throw new AppError('Anda tidak dapat mengubah hak akses akun Anda sendiri.', 403, 'FORBIDDEN_SELF_ESCALATION')
   }
 }
 
-router.post('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireEventModule('team'), requireEventPermission('Manage Team'), validateBody(teamMemberSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Team'), requireEventModule('team'), validateBody(teamMemberSchema), asyncHandler(async (req, res) => {
   await assertSafeTeamMutation(req.params.id, req.user, req.validatedBody.role)
   const { evt, member, inviteToken, permissions } = await db.createTeamInvite(req.params.id, req.validatedBody, req.user)
   const inviteUrl = `${env.frontendUrl}/accept-invite?token=${inviteToken}`
@@ -231,13 +252,14 @@ router.post('/events/:id/team', requireAuth, requireOrganizerOrAdmin, requireEve
   )
 }))
 
-router.patch('/events/:id/team/:memberId', requireAuth, requireOrganizerOrAdmin, requireEventModule('team'), requireEventPermission('Manage Team'), validateBody(teamMemberSchema.partial()), asyncHandler(async (req, res) => {
+router.patch('/events/:id/team/:memberId', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Team'), requireEventModule('team'), validateBody(teamMemberSchema.partial()), asyncHandler(async (req, res) => {
   await assertSafeTeamMutation(req.params.id, req.user, req.validatedBody.role, req.params.memberId)
   const member = await db.updateTeamMember(req.params.id, req.params.memberId, req.validatedBody)
   return sendSuccess(res, member, 'Hak akses anggota diperbarui.')
 }))
 
-router.delete('/events/:id/team/:memberId', requireAuth, requireOrganizerOrAdmin, requireEventModule('team'), requireEventPermission('Manage Team'), asyncHandler(async (req, res) => {
+router.delete('/events/:id/team/:memberId', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Team'), requireEventModule('team'), asyncHandler(async (req, res) => {
+  await assertSafeTeamMutation(req.params.id, req.user, undefined, req.params.memberId)
   const result = await db.deleteTeamMember(req.params.id, req.params.memberId)
   return sendSuccess(res, result, 'Anggota panitia dihapus.')
 }))

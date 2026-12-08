@@ -164,7 +164,8 @@ if (isGoogleOAuthEnabled) {
       async (req, _accessToken, _refreshToken, profile, done) => {
         try {
           const email = profile.emails?.[0]?.value
-          const emailVerified = profile.emails?.[0]?.verified !== false && (profile as any)._json?.email_verified !== false
+          const emailVerified =
+            profile.emails?.[0]?.verified === true || (profile as any)._json?.email_verified === true
           if (!email || !emailVerified) {
             return done(new Error('Akun Google tidak memiliki alamat email terverifikasi.'))
           }

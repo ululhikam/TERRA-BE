@@ -63,8 +63,10 @@ export async function ensureStorageBucket(bucketName: string, isPublic = true): 
       throw new AppError(`Gagal membuat bucket ${bucketName}: ${createErr.message}`, 500, 'STORAGE_ERROR')
     }
   } else if (Boolean(existing.public) !== Boolean(isPublic)) {
-    await supabaseAdmin.storage.updateBucket(bucketName, { public: isPublic }).catch((err) => {
-      logger.warn('Failed updating storage bucket visibility', { bucketName, error: err?.message })
+    logger.warn('Storage bucket visibility mismatch', {
+      bucketName,
+      expectedPublic: isPublic,
+      actualPublic: Boolean(existing.public)
     })
   }
 
@@ -116,6 +118,12 @@ function assertBufferMatchesMime(buffer: Buffer, mimeType: string) {
     !hex4.startsWith('504b0304')
   ) {
     throw new AppError('Konten dokumen Office tidak valid.', 415, 'INVALID_FILE_SIGNATURE')
+  }
+  if (
+    ['application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint'].includes(mime) &&
+    buffer.subarray(0, 8).toString('hex') !== 'd0cf11e0a1b11ae1'
+  ) {
+    throw new AppError('Konten dokumen Office legacy tidak valid.', 415, 'INVALID_FILE_SIGNATURE')
   }
 }
 

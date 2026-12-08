@@ -179,6 +179,19 @@ export function requireResourceEventAccess({
       }
       req.resolvedEventId = eventId
 
+      if (permission && req.user.role !== 'admin') {
+        const perms = await db.getUserEventPermissions(req.user, eventId)
+        if (!perms.includes(permission)) {
+          return next(
+            new AppError(
+              `Akses ditolak: Anda tidak memiliki izin "${permission}" untuk event ini.`,
+              403,
+              'FORBIDDEN_PERMISSION'
+            )
+          )
+        }
+      }
+
       if (moduleKey) {
         if (req.user.role !== 'admin') {
           await pricingDb.assertEventModuleAllowedByPlan(eventId, moduleKey)
@@ -189,19 +202,6 @@ export function requireResourceEventAccess({
               `Modul "${moduleKey}" sedang nonaktif pada event ini. Aktifkan di Module Configuration terlebih dahulu.`,
               403,
               'MODULE_DISABLED'
-            )
-          )
-        }
-      }
-
-      if (permission && req.user.role !== 'admin') {
-        const perms = await db.getUserEventPermissions(req.user, eventId)
-        if (!perms.includes(permission)) {
-          return next(
-            new AppError(
-              `Akses ditolak: Anda tidak memiliki izin "${permission}" untuk event ini.`,
-              403,
-              'FORBIDDEN_PERMISSION'
             )
           )
         }

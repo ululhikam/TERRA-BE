@@ -32,7 +32,10 @@ function asArray(val, fallback = []) {
 }
 
 function addDaysIso(dateStr, delta) {
-  const d = new Date(dateStr.slice(0, 10) + 'T00:00:00')
+  const clean = String(dateStr || '').trim().slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return String(dateStr || '')
+  const d = new Date(clean + 'T00:00:00')
+  if (Number.isNaN(d.getTime())) return String(dateStr || '')
   d.setDate(d.getDate() + delta)
   return d.toISOString().slice(0, 10)
 }
@@ -954,22 +957,96 @@ export async function listEventsForUser(user: any, { organization_id, status }: 
     return enriched
   }
 
+  const isAdmin = !user || user.role === 'admin'
+  const userEmail = String(user?.email || '').trim().toLowerCase()
+  const memberIdentityFilter = user
+    ? [
+        { user_id: user.id },
+        ...(userEmail ? [{ email: { equals: userEmail, mode: 'insensitive' } }] : [])
+      ]
+    : []
+
   const events = await prisma.event.findMany({
     where: {
       deleted_at: null,
+      organization: { deleted_at: null },
       ...(organization_id ? { organization_id } : {}),
-      ...(status ? { status } : {})
+      ...(status ? { status } : {}),
+      ...(!isAdmin
+        ? {
+            OR: [
+              { created_by: user.id },
+              { organization: { created_by: user.id } },
+              {
+                organization: {
+                  members: {
+                    some: {
+                      status: 'active',
+                      role: { in: ['Owner', 'Admin'] },
+                      OR: memberIdentityFilter
+                    }
+                  }
+                }
+              },
+              {
+                teamMembers: {
+                  some: {
+                    status: 'active',
+                    OR: memberIdentityFilter
+                  }
+                }
+              }
+            ]
+          }
+        : {})
     },
-    include: { organization: true, ticketTypes: true, schedules: true },
+    include: {
+      organization: { include: { members: true } },
+      teamMembers: true,
+      ticketTypes: true,
+      schedules: true
+    },
     orderBy: { created_at: 'desc' }
   })
 
   const results = []
   for (const evt of events) {
-    const perms = user ? await getUserEventPermissions(user, evt.id) : ALL_EVENT_PERMISSIONS
-    if (user && user.role !== 'admin' && !perms.includes('View Event')) continue
+    let perms: string[] = ALL_EVENT_PERMISSIONS
+    if (!isAdmin) {
+      const org = evt.organization
+      const isOrgAdmin =
+        evt.created_by === user.id ||
+        Boolean(
+          org &&
+            (org.created_by === user.id ||
+              org.members?.some(
+                (m) =>
+                  m.status === 'active' &&
+                  (m.user_id === user.id || (userEmail && m.email?.toLowerCase() === userEmail)) &&
+                  ['Owner', 'Admin'].includes(m.role)
+              ))
+        )
+      if (isOrgAdmin) {
+        perms = ALL_EVENT_PERMISSIONS
+      } else {
+        const member = evt.teamMembers?.find(
+          (m) =>
+            String(m.status || '').toLowerCase() === 'active' &&
+            ((m.user_id && m.user_id === user.id) || (userEmail && m.email?.toLowerCase() === userEmail))
+        )
+        if (!member) perms = []
+        else if (member.role === 'Owner') perms = ALL_EVENT_PERMISSIONS
+        else perms = asArray(member.permissions, ['View Event'])
+      }
+      if (!perms.includes('View Event')) continue
+    }
+
+    const { teamMembers: _tm, ...evtClean } = evt
+    const orgClean = evt.organization
+      ? (({ members: _m, ...rest }) => rest)(evt.organization)
+      : null
     results.push({
-      ...formatPrismaEvent(evt, perms),
+      ...formatPrismaEvent({ ...evtClean, organization: orgClean }, perms),
       ticket_types: evt.ticketTypes,
       schedules: evt.schedules
     })
@@ -1269,11 +1346,13 @@ export async function duplicateEvent(eventId, user) {
   return getEnrichedEvent(created.id, user)
 }
 
-export async function toggleEventModule(eventId, moduleKey, isEnabled, userId) {
-  if (isEnabled) {
+export async function toggleEventModule(eventId, moduleKey, isEnabled, userOrId) {
+  const actorId = typeof userOrId === 'string' ? userOrId : userOrId?.id || null
+  const isAdmin = typeof userOrId === 'object' && userOrId?.role === 'admin'
+  if (isEnabled && !isAdmin) {
     await pricingDb.assertEventModuleAllowedByPlan(eventId, moduleKey)
   }
-  if (!usePrisma()) return store.toggleModule(eventId, moduleKey, isEnabled, userId)
+  if (!usePrisma()) return store.toggleModule(eventId, moduleKey, isEnabled, actorId)
 
   const evt = await prisma.event.findFirst({ where: { id: eventId, deleted_at: null } })
   if (!evt) throw new AppError('Event tidak ditemukan.', 404, 'EVENT_NOT_FOUND')
@@ -1300,8 +1379,8 @@ export async function toggleEventModule(eventId, moduleKey, isEnabled, userId) {
     enabled = enabled.filter((k) => k !== moduleKey && !dependents.includes(k))
   }
 
-  const orgActor = userId
-    ? await prisma.organizer.findUnique({ where: { id: userId }, select: { id: true } })
+  const orgActor = actorId
+    ? await prisma.organizer.findUnique({ where: { id: actorId }, select: { id: true } })
     : null
 
   await prisma.$transaction([
@@ -1321,10 +1400,24 @@ export async function toggleEventModule(eventId, moduleKey, isEnabled, userId) {
 }
 
 export async function setEventModules(eventId, requestedModules, user = null) {
+  const validModuleKeys = new Set(MODULE_CATALOG.map((m) => m.key))
+  const invalidKeys = (requestedModules || []).filter((k) => !validModuleKeys.has(k))
+  if (invalidKeys.length > 0) {
+    throw new AppError(`Modul tidak dikenal: ${invalidKeys.join(', ')}`, 400, 'INVALID_MODULE')
+  }
   const requested = new Set(requestedModules)
   requested.add('event_profile')
-  if ((requested.has('participants') || requested.has('check_in')) && !requested.has('ticketing')) {
-    throw new AppError('Modul participants dan check_in membutuhkan modul ticketing aktif.', 400, 'MODULE_DEPENDENCY_UNMET')
+  for (const mod of MODULE_CATALOG) {
+    if (requested.has(mod.key)) {
+      const missingDeps = mod.dependsOn.filter((dep) => !requested.has(dep))
+      if (missingDeps.length > 0) {
+        throw new AppError(
+          `Modul ${mod.name} membutuhkan modul berikut aktif terlebih dahulu: ${missingDeps.join(', ')}`,
+          400,
+          'MODULE_DEPENDENCY_UNMET'
+        )
+      }
+    }
   }
   const enabled = [...requested]
   if (user?.role !== 'admin') {
@@ -1663,6 +1756,12 @@ export async function createTask(eventId, data, createdBy = null) {
   const labels = Array.isArray(data.labels) ? data.labels : []
   const checklists = Array.isArray(data.checklists) ? data.checklists : []
   if (!usePrisma()) {
+    if (data.parent_id) {
+      const parent = store.tasks.find((t) => t.id === data.parent_id && t.event_id === eventId)
+      if (!parent) {
+        throw new AppError('Parent task tidak ditemukan pada event ini.', 400, 'INVALID_PARENT_TASK')
+      }
+    }
     const task = {
       id: (isGroup ? 'chk-' : 'tsk-') + Date.now(),
       event_id: eventId,
@@ -1678,6 +1777,15 @@ export async function createTask(eventId, data, createdBy = null) {
     }
     store.tasks.push(task)
     return task
+  }
+  if (data.parent_id) {
+    const parent = await prisma.eventTask.findFirst({
+      where: { id: data.parent_id, event_id: eventId },
+      select: { id: true }
+    })
+    if (!parent) {
+      throw new AppError('Parent task tidak ditemukan pada event ini.', 400, 'INVALID_PARENT_TASK')
+    }
   }
   const orgCreator = createdBy
     ? await prisma.organizer.findUnique({ where: { id: createdBy }, select: { id: true } })
@@ -1709,10 +1817,19 @@ export async function updateTask(id, body) {
   if (!usePrisma()) {
     const task = store.tasks.find((t) => t.id === id)
     if (!task) throw new AppError('Task tidak ditemukan.', 404, 'TASK_NOT_FOUND')
+    if (body.parent_id) {
+      if (body.parent_id === task.id) {
+        throw new AppError('Task tidak dapat menjadi parent bagi dirinya sendiri.', 400, 'INVALID_PARENT_TASK')
+      }
+      const parent = store.tasks.find((t) => t.id === body.parent_id && t.event_id === task.event_id)
+      if (!parent) {
+        throw new AppError('Parent task tidak ditemukan pada event ini.', 400, 'INVALID_PARENT_TASK')
+      }
+    }
     if (task.is_group && body.shift_days) {
       const delta = Number(body.shift_days)
       store.tasks.forEach((child) => {
-        if (child.parent_id === task.id) {
+        if (child.parent_id === task.id && child.event_id === task.event_id) {
           if (child.start_date) child.start_date = addDaysIso(child.start_date, delta)
           const dueStr = child.due_at || child.due_date
           if (dueStr) {
@@ -1735,9 +1852,21 @@ export async function updateTask(id, body) {
     const task = await tx.eventTask.findUnique({ where: { id } })
     if (!task) throw new AppError('Task tidak ditemukan.', 404, 'TASK_NOT_FOUND')
 
+    if (body.parent_id) {
+      if (body.parent_id === task.id) {
+        throw new AppError('Task tidak dapat menjadi parent bagi dirinya sendiri.', 400, 'INVALID_PARENT_TASK')
+      }
+      const parent = await tx.eventTask.findFirst({
+        where: { id: body.parent_id, event_id: task.event_id },
+        select: { id: true }
+      })
+      if (!parent) {
+        throw new AppError('Parent task tidak ditemukan pada event ini.', 400, 'INVALID_PARENT_TASK')
+      }
+    }
     if (task.is_group && body.shift_days) {
       const delta = Number(body.shift_days)
-      const children = await tx.eventTask.findMany({ where: { parent_id: task.id } })
+      const children = await tx.eventTask.findMany({ where: { parent_id: task.id, event_id: task.event_id } })
       for (const child of children) {
         const nextStart = child.start_date ? addDaysIso(child.start_date, delta) : null
         const dueStr = child.due_at || child.due_date
@@ -1846,12 +1975,17 @@ export async function updateTicketType(id, patch) {
     Object.assign(tkt, clean)
     return tkt
   }
-  const tkt = await prisma.ticketType.findUnique({ where: { id } })
-  if (!tkt) throw new AppError('Jenis tiket tidak ditemukan.', 404, 'TICKET_TYPE_NOT_FOUND')
-  if (clean.quantity !== undefined && Number(clean.quantity) < tkt.sold_quantity) {
-    throw new AppError('Kuota tidak boleh lebih kecil dari jumlah tiket yang sudah terjual.', 400, 'INVALID_QUOTA')
-  }
-  return prisma.ticketType.update({ where: { id }, data: clean })
+  return runTransaction(async (tx) => {
+    const lockedRows: any[] = await tx.$queryRaw`
+      SELECT id, sold_quantity FROM ticket_types WHERE id = ${id} FOR UPDATE
+    `
+    const tkt = lockedRows[0]
+    if (!tkt) throw new AppError('Jenis tiket tidak ditemukan.', 404, 'TICKET_TYPE_NOT_FOUND')
+    if (clean.quantity !== undefined && Number(clean.quantity) < Number(tkt.sold_quantity || 0)) {
+      throw new AppError('Kuota tidak boleh lebih kecil dari jumlah tiket yang sudah terjual.', 400, 'INVALID_QUOTA')
+    }
+    return tx.ticketType.update({ where: { id }, data: clean })
+  })
 }
 
 export async function deleteTicketType(id) {
@@ -1935,11 +2069,17 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
   }
 
   const now = new Date()
-  if (tkt.sale_start_at && new Date(tkt.sale_start_at) > now) {
-    throw new AppError('Periode penjualan tiket ini belum dimulai.', 409, 'TICKET_SALE_NOT_STARTED')
+  if (tkt.sale_start_at) {
+    const startAt = new Date(tkt.sale_start_at)
+    if (!Number.isNaN(startAt.getTime()) && startAt > now) {
+      throw new AppError('Periode penjualan tiket ini belum dimulai.', 409, 'TICKET_SALE_NOT_STARTED')
+    }
   }
-  if (tkt.sale_end_at && new Date(tkt.sale_end_at) < now) {
-    throw new AppError('Periode penjualan tiket ini telah berakhir.', 409, 'TICKET_SALE_ENDED')
+  if (tkt.sale_end_at) {
+    const endAt = new Date(tkt.sale_end_at)
+    if (!Number.isNaN(endAt.getTime()) && endAt < now) {
+      throw new AppError('Periode penjualan tiket ini telah berakhir.', 409, 'TICKET_SALE_ENDED')
+    }
   }
 
   const minOrder = Number(tkt.min_per_order || 1)
@@ -2014,14 +2154,57 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
   })
 
   const result = await runTransaction(async (tx) => {
-    const lockedRows = await tx.$queryRaw`
+    let lockedRows: any[] = await tx.$queryRaw`
       SELECT id, quantity, sold_quantity, status
       FROM ticket_types
       WHERE id = ${ticket_type_id} AND event_id = ${event_id}
       FOR UPDATE
     `
-    const locked = lockedRows[0]
+    let locked = lockedRows[0]
     if (!locked) throw new AppError('Jenis tiket tidak ditemukan.', 404, 'TICKET_TYPE_NOT_FOUND')
+    if (locked.status !== 'On Sale' && locked.status !== 'Sold Out') {
+      throw new AppError(`Tiket sedang dalam status ${locked.status}.`, 409, 'TICKET_NOT_ON_SALE')
+    }
+
+    if (Number(locked.quantity) - Number(locked.sold_quantity) < quantity) {
+      // Lazy-expire abandoned Pending paid orders past payment_expires_at to release locked inventory
+      const staleOrders = await tx.order.findMany({
+        where: {
+          event_id,
+          ticket_type_id,
+          order_status: 'Pending',
+          payment_status: 'Pending',
+          payment_expires_at: { lt: new Date() }
+        },
+        select: { id: true, quantity: true }
+      })
+      if (staleOrders.length > 0) {
+        let releasedQty = 0
+        for (const stale of staleOrders) {
+          const upd = await tx.order.updateMany({
+            where: { id: stale.id, order_status: 'Pending', payment_status: 'Pending' },
+            data: { order_status: 'Cancelled', payment_status: 'Expired' }
+          })
+          if (upd.count > 0) {
+            releasedQty += Number(stale.quantity || 0)
+            await tx.ticket.updateMany({ where: { order_id: stale.id }, data: { status: 'Cancelled' } })
+            await tx.participant.updateMany({ where: { order_id: stale.id }, data: { registration_status: 'Cancelled' } })
+          }
+        }
+        if (releasedQty > 0) {
+          const restoredSold = Math.max(0, Number(locked.sold_quantity) - releasedQty)
+          await tx.ticketType.update({
+            where: { id: ticket_type_id },
+            data: {
+              sold_quantity: restoredSold,
+              ...(restoredSold < Number(locked.quantity) ? { status: 'On Sale' } : {})
+            }
+          })
+          locked = { ...locked, sold_quantity: restoredSold, status: restoredSold < Number(locked.quantity) ? 'On Sale' : locked.status }
+        }
+      }
+    }
+
     if (locked.status !== 'On Sale') {
       throw new AppError(`Tiket sedang dalam status ${locked.status}.`, 409, 'TICKET_NOT_ON_SALE')
     }
@@ -2054,6 +2237,7 @@ export async function createOrder({ event_id, ticket_type_id, quantity, attendee
         payment_status: paymentStatus,
         payment_method: isFree ? 'free' : 'midtrans_snap',
         payment_provider: isFree ? null : 'midtrans',
+        payment_expires_at: isFree ? null : new Date(Date.now() + 24 * 60 * 60 * 1000),
         items: {
           create: {
             ticket_type_id,
@@ -2594,7 +2778,7 @@ export async function expireOrCancelOrderFromGateway(
 
   return runTransaction(async (tx) => {
     const lockedRows: any[] = await tx.$queryRaw`
-      SELECT id, ticket_type_id, quantity, order_status, payment_status, payment_metadata
+      SELECT id, order_number, event_id, ticket_type_id, quantity, order_status, payment_status, payment_metadata
       FROM orders
       WHERE id = ${orderId}
       FOR UPDATE
@@ -2610,6 +2794,11 @@ export async function expireOrCancelOrderFromGateway(
       return { updated: false, order: existing }
     }
 
+    const unusedCancelRes = await tx.ticket.updateMany({
+      where: { order_id: orderId, status: { not: 'Used' } },
+      data: { status: 'Cancelled' }
+    })
+
     if (locked.ticket_type_id) {
       const tktRows: any[] = await tx.$queryRaw`
         SELECT id, quantity, sold_quantity, status
@@ -2619,7 +2808,8 @@ export async function expireOrCancelOrderFromGateway(
       `
       const tkt = tktRows[0]
       if (tkt) {
-        const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - Number(locked.quantity || 0))
+        const restoreCount = reasonState === 'refunded' ? Number(unusedCancelRes?.count || 0) : Number(locked.quantity || 0)
+        const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - restoreCount)
         await tx.ticketType.update({
           where: { id: tkt.id },
           data: {
@@ -2628,6 +2818,16 @@ export async function expireOrCancelOrderFromGateway(
           }
         })
       }
+    }
+
+    if (reasonState === 'refunded' && locked.order_number) {
+      await tx.financeIncome.deleteMany({
+        where: {
+          event_id: locked.event_id,
+          description: { contains: locked.order_number },
+          created_by: 'midtrans-gateway'
+        }
+      })
     }
 
     const updatedOrder = await tx.order.update({
@@ -2641,7 +2841,6 @@ export async function expireOrCancelOrderFromGateway(
         }
       }
     })
-    await tx.ticket.updateMany({ where: { order_id: orderId }, data: { status: 'Cancelled' } })
     await tx.participant.updateMany({ where: { order_id: orderId }, data: { registration_status: 'Cancelled' } })
     return { updated: true, order: updatedOrder }
   })
@@ -2794,13 +2993,17 @@ export async function listCheckins(eventId) {
   return prisma.checkinLog.findMany({ where: { event_id: eventId } })
 }
 
-export async function validateOrCheckIn(codeOrQr, station, operatorId, commitCheckIn = true, eventId = null) {
-  if (!usePrisma()) return store.validateOrCheckIn(codeOrQr, station, operatorId, commitCheckIn, eventId)
+export async function validateOrCheckIn(codeOrQr, station, operatorId, commitCheckIn = true, eventId = null, mode = 'qr') {
+  if (!usePrisma()) return store.validateOrCheckIn(codeOrQr, station, operatorId, commitCheckIn, eventId, mode)
 
   const parsed = parseTicketQrPayload(codeOrQr)
   const raw = parsed.raw
   const cleanCode = parsed.ticketCode
   const hashed = hashQrToken(raw)
+  const resolvedStation =
+    mode === 'manual' && !String(station || '').includes('[Manual]')
+      ? `${station || 'Gate A - Main Lobby'} [Manual]`
+      : station
 
   return runTransaction(async (tx) => {
     const ticket = await tx.ticket.findFirst({
@@ -2828,8 +3031,15 @@ export async function validateOrCheckIn(codeOrQr, station, operatorId, commitChe
     if (evt.publication_status === 'Suspended') {
       throw new AppError('Event sedang ditangguhkan oleh Admin sehingga check-in ditutup.', 409, 'EVENT_SUSPENDED')
     }
-    if (parsed.isTerraQr && parsed.eventId && ticket.event_id !== parsed.eventId) {
-      throw new AppError('Payload QR Code tidak sesuai dengan event tiket.', 400, 'INVALID_QR_PAYLOAD')
+    if (parsed.isTerraQr) {
+      if (parsed.eventId && ticket.event_id !== parsed.eventId) {
+        throw new AppError('Payload QR Code tidak sesuai dengan event tiket.', 400, 'INVALID_QR_PAYLOAD')
+      }
+      const hashMatches = Boolean(ticket.qr_token_hash && ticket.qr_token_hash === hashed)
+      const payloadMatches = Boolean(ticket.qr_payload && ticket.qr_payload === raw)
+      if (!hashMatches && !payloadMatches) {
+        throw new AppError('Token QR Code tidak valid atau telah dimodifikasi.', 400, 'INVALID_QR_SIGNATURE')
+      }
     }
     if (eventId && ticket.event_id !== eventId) {
       throw new AppError(
@@ -2871,12 +3081,27 @@ export async function validateOrCheckIn(codeOrQr, station, operatorId, commitChe
     }
 
     const updatedTicket = await tx.ticket.findUnique({ where: { id: ticket.id } })
-    await tx.participant.updateMany({
-      where: {
-        OR: [{ id: ticket.attendee_id }, { ticket_code: ticket.ticket_code }]
-      },
-      data: { checked_in: true }
-    })
+    const remainingUnused = ticket.attendee_id
+      ? await tx.ticket.count({
+          where: { attendee_id: ticket.attendee_id, status: { in: ['Active', 'Pending'] } }
+        })
+      : 0
+    if (remainingUnused === 0) {
+      await tx.participant.updateMany({
+        where: {
+          OR: [
+            ...(ticket.attendee_id ? [{ id: ticket.attendee_id }] : []),
+            { ticket_code: ticket.ticket_code }
+          ]
+        },
+        data: { checked_in: true }
+      })
+    } else {
+      await tx.participant.updateMany({
+        where: { ticket_code: ticket.ticket_code },
+        data: { checked_in: true }
+      })
+    }
 
     const checkin = await tx.checkinLog.create({
       data: {
@@ -2885,7 +3110,7 @@ export async function validateOrCheckIn(codeOrQr, station, operatorId, commitChe
         ticket_code: ticket.ticket_code,
         participant_name: ticket.participant_name,
         ticket_type: ticket.ticket_type,
-        station,
+        station: resolvedStation,
         checked_in_by: operatorId,
         checked_in_at: nowIso
       }
@@ -2935,6 +3160,9 @@ export async function createManualParticipant(eventId, data) {
   await pricingDb.assertEventQuotaAvailable(eventId, 'participants', 1)
   const code = generateTicketCode()
   const rawPayload = `TERRA:${code}:${eventId}:${generateQrToken().slice(0, 16)}`
+  const regStatus = data.registration_status || 'Confirmed'
+  const isCheckedIn = regStatus === 'Confirmed' && Boolean(data.checked_in)
+  const ticketStatus = ticketStatusForParticipant(regStatus, isCheckedIn)
   if (!usePrisma()) {
     const p = {
       id: 'pt-' + Date.now(),
@@ -2945,9 +3173,9 @@ export async function createManualParticipant(eventId, data) {
       ticket_type: data.ticket_type || 'Manual Registration',
       ticket_code: code,
       order_number: 'MAN-' + Math.floor(10000 + Math.random() * 90000),
-      registration_status: data.registration_status || 'Confirmed',
+      registration_status: regStatus,
       registration_data: data.registration_data || {},
-      checked_in: false
+      checked_in: isCheckedIn
     }
     store.participants.unshift(p)
     store.tickets.unshift({
@@ -2960,9 +3188,9 @@ export async function createManualParticipant(eventId, data) {
       qr_payload: rawPayload,
       qr_token_hash: hashQrToken(rawPayload),
       participant_name: p.full_name,
-      status: 'Active',
+      status: ticketStatus,
       issued_at: new Date().toISOString(),
-      used_at: null
+      used_at: isCheckedIn ? new Date().toISOString() : null
     })
     return p
   }
@@ -2978,9 +3206,9 @@ export async function createManualParticipant(eventId, data) {
         ticket_type: data.ticket_type || 'Manual Registration',
         ticket_code: code,
         order_number: 'MAN-' + Math.floor(10000 + Math.random() * 90000),
-        registration_status: data.registration_status || 'Confirmed',
+        registration_status: regStatus,
         registration_data: data.registration_data || {},
-        checked_in: false
+        checked_in: isCheckedIn
       }
     })
     await tx.ticket.create({
@@ -2995,7 +3223,8 @@ export async function createManualParticipant(eventId, data) {
         qr_payload: rawPayload,
         qr_token_hash: hashQrToken(rawPayload),
         participant_name: participant.full_name,
-        status: 'Active'
+        status: ticketStatus,
+        used_at: isCheckedIn ? new Date().toISOString() : null
       }
     })
     return participant
@@ -3470,6 +3699,8 @@ export async function listPublicSurveysByEvent(slugOrId) {
       deleted_at: null,
       publication_status: 'Published',
       status: { not: 'Cancelled' },
+      visibility: 'public',
+      organization: { deleted_at: null },
       OR: [{ slug: slugOrId }, { id: slugOrId }]
     },
     select: { id: true, enabled_modules: true }
@@ -3484,10 +3715,18 @@ export async function listPublicSurveysByEvent(slugOrId) {
 }
 
 export async function submitSurveyResponse(surveyId, userId, answers = {}) {
+  const answersJson = JSON.stringify(answers || {})
+  if (answersJson.length > 8192) {
+    throw new AppError('Payload jawaban survei terlalu besar.', 400, 'SURVEY_PAYLOAD_TOO_LARGE')
+  }
   if (!usePrisma()) {
     const srv = store.surveys.find((s) => s.id === surveyId)
     if (!srv) throw new AppError('Survey tidak ditemukan.', 404, 'SURVEY_NOT_FOUND')
     if (srv.is_active === false) throw new AppError('Survey sudah ditutup.', 409, 'SURVEY_INACTIVE')
+    const evt = store.events.find((e) => e.id === srv.event_id && !e.deleted_at)
+    if (!evt || evt.publication_status !== 'Published' || evt.status === 'Cancelled' || evt.visibility !== 'public') {
+      throw new AppError('Event survei tidak tersedia untuk publik.', 404, 'EVENT_NOT_FOUND')
+    }
     if (!store.isModuleEnabled(srv.event_id, 'feedback')) {
       throw new AppError('Modul feedback sedang nonaktif pada event ini.', 403, 'MODULE_DISABLED')
     }
@@ -3495,16 +3734,34 @@ export async function submitSurveyResponse(surveyId, userId, answers = {}) {
     srv.responses.push(resp)
     return resp
   }
-  const srv = await prisma.eventSurvey.findUnique({ where: { id: surveyId } })
-  if (!srv) throw new AppError('Survey tidak ditemukan.', 404, 'SURVEY_NOT_FOUND')
-  if (!srv.is_active) throw new AppError('Survey sudah ditutup.', 409, 'SURVEY_INACTIVE')
-  if (!(await isModuleEnabled(srv.event_id, 'feedback'))) {
-    throw new AppError('Modul feedback sedang nonaktif pada event ini.', 403, 'MODULE_DISABLED')
-  }
-  const resp = { id: 'res-' + Date.now(), user_id: userId, answers, submitted_at: new Date().toISOString() }
-  const responses = [...asArray(srv.responses), resp]
-  await prisma.eventSurvey.update({ where: { id: surveyId }, data: { responses } })
-  return resp
+
+  return runTransaction(async (tx) => {
+    const lockedRows: any[] = await tx.$queryRaw`
+      SELECT id, event_id, is_active, responses FROM event_surveys WHERE id = ${surveyId} FOR UPDATE
+    `
+    const srv = lockedRows[0]
+    if (!srv) throw new AppError('Survey tidak ditemukan.', 404, 'SURVEY_NOT_FOUND')
+    if (!srv.is_active) throw new AppError('Survey sudah ditutup.', 409, 'SURVEY_INACTIVE')
+    const evt = await tx.event.findFirst({
+      where: {
+        id: srv.event_id,
+        deleted_at: null,
+        publication_status: 'Published',
+        status: { not: 'Cancelled' },
+        visibility: 'public',
+        organization: { deleted_at: null }
+      },
+      select: { id: true, enabled_modules: true }
+    })
+    if (!evt) throw new AppError('Event survei tidak tersedia untuk publik.', 404, 'EVENT_NOT_FOUND')
+    if (!asArray(evt.enabled_modules).includes('feedback')) {
+      throw new AppError('Modul feedback sedang nonaktif pada event ini.', 403, 'MODULE_DISABLED')
+    }
+    const resp = { id: 'res-' + Date.now(), user_id: userId, answers, submitted_at: new Date().toISOString() }
+    const responses = [...asArray(srv.responses), resp]
+    await tx.eventSurvey.update({ where: { id: surveyId }, data: { responses } })
+    return resp
+  })
 }
 
 export async function getEventReports(eventId) {
@@ -3653,6 +3910,8 @@ export async function listMarketplaceEvents({
   if (q || location || price_type || sort === 'popular' || sort === 'most_registered') {
     const rows = await prisma.event.findMany({
       where,
+      take: 200,
+      orderBy: { start_at: 'asc' },
       include: {
         organization: true,
         ticketTypes: true,
@@ -3721,7 +3980,8 @@ export async function listFeaturedMarketplaceEvents() {
       publication_status: 'Published',
       status: { not: 'Cancelled' },
       visibility: 'public',
-      is_featured: true
+      is_featured: true,
+      organization: { deleted_at: null }
     },
     include: { organization: true, ticketTypes: true }
   })
@@ -3754,6 +4014,8 @@ export async function searchMarketplaceEvents(q) {
       visibility: 'public',
       organization: { deleted_at: null }
     },
+    take: 200,
+    orderBy: { start_at: 'asc' },
     include: {
       organization: true,
       ticketTypes: true,
@@ -3765,7 +4027,7 @@ export async function searchMarketplaceEvents(q) {
     ticket_types: e.ticketTypes,
     schedules: e.schedules
   }))
-  return filterEventsByDeepSearch(formatted, { q })
+  return filterEventsByDeepSearch(formatted, { q }).slice(0, 50)
 }
 
 export async function listActiveCategories() {
@@ -3779,20 +4041,37 @@ export async function listMarketplaceOrganizers() {
       (e) => !e.deleted_at && e.publication_status === 'Published' && e.status !== 'Cancelled' && e.visibility === 'public'
     )
     return store.organizations.map((org) => ({
-      ...org,
+      id: org.id,
+      name: org.name,
+      slug: org.slug,
+      description: org.description,
+      logo_url: org.logo_url,
+      cover_url: org.cover_url,
+      is_verified: org.is_verified,
       event_count: pubEvents.filter((e) => e.organization_id === org.id).length
     }))
   }
   const orgs = await prisma.organization.findMany({
     where: { deleted_at: null },
-    include: {
-      events: {
-        where: { deleted_at: null, publication_status: 'Published', status: { not: 'Cancelled' }, visibility: 'public' },
-        select: { id: true }
+    take: 100,
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      description: true,
+      logo_url: true,
+      cover_url: true,
+      is_verified: true,
+      _count: {
+        select: {
+          events: {
+            where: { deleted_at: null, publication_status: 'Published', status: { not: 'Cancelled' }, visibility: 'public' }
+          }
+        }
       }
     }
   })
-  return orgs.map((org) => ({ ...org, event_count: org.events.length }))
+  return orgs.map(({ _count, ...org }) => ({ ...org, event_count: _count?.events || 0 }))
 }
 
 export async function getPublicEventBySlugOrId(slug) {
@@ -3883,7 +4162,7 @@ export async function getPublicOrganizerBySlug(slug) {
     const org = store.organizations.find((o) => o.slug === slug)
     if (!org) throw new AppError('Organizer tidak ditemukan.', 404, 'ORG_NOT_FOUND')
     const events = store.events.filter(
-      (e) => !e.deleted_at && e.publication_status === 'Published' && e.visibility === 'public' && e.organization_id === org.id
+      (e) => !e.deleted_at && e.publication_status === 'Published' && e.status !== 'Cancelled' && e.visibility === 'public' && e.organization_id === org.id
     )
     return { ...org, events }
   }
@@ -3891,7 +4170,7 @@ export async function getPublicOrganizerBySlug(slug) {
     where: { slug, deleted_at: null },
     include: {
       events: {
-        where: { deleted_at: null, publication_status: 'Published', visibility: 'public' }
+        where: { deleted_at: null, publication_status: 'Published', status: { not: 'Cancelled' }, visibility: 'public' }
       }
     }
   })
@@ -3900,7 +4179,10 @@ export async function getPublicOrganizerBySlug(slug) {
 }
 
 export async function createEventReport(eventId, reporterId, data) {
-  await getEventOrThrow(eventId)
+  const evt = await getEventOrThrow(eventId)
+  if (evt.publication_status !== 'Published' || evt.visibility !== 'public') {
+    throw new AppError('Event tidak ditemukan di marketplace.', 404, 'EVENT_NOT_FOUND')
+  }
   if (!usePrisma()) {
     const report = {
       id: 'rep-' + Date.now(),
@@ -4870,23 +5152,39 @@ export async function adminDeleteOrder(id: string) {
   }
 
   await runTransaction(async (tx) => {
-    if (shouldRestoreQuota && order.ticket_type_id) {
-      const tkt = await tx.ticketType.findUnique({ where: { id: order.ticket_type_id } })
+    const lockedOrders: any[] = await tx.$queryRaw`
+      SELECT id, ticket_type_id, quantity, order_status
+      FROM orders
+      WHERE id = ${order.id}
+      FOR UPDATE
+    `
+    const locked = lockedOrders[0]
+    if (!locked) return
+
+    const restoreQuota = !['Cancelled', 'Expired', 'Denied', 'Refunded'].includes(locked.order_status)
+    if (restoreQuota && locked.ticket_type_id) {
+      const tktRows: any[] = await tx.$queryRaw`
+        SELECT id, quantity, sold_quantity, status
+        FROM ticket_types
+        WHERE id = ${locked.ticket_type_id}
+        FOR UPDATE
+      `
+      const tkt = tktRows[0]
       if (tkt) {
-        const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - Number(order.quantity || 0))
+        const nextSold = Math.max(0, Number(tkt.sold_quantity || 0) - Number(locked.quantity || 0))
         await tx.ticketType.update({
           where: { id: tkt.id },
           data: {
             sold_quantity: nextSold,
-            ...(tkt.status === 'Sold Out' && nextSold < tkt.quantity ? { status: 'On Sale' } : {})
+            ...(tkt.status === 'Sold Out' && nextSold < Number(tkt.quantity) ? { status: 'On Sale' } : {})
           }
         })
       }
     }
-    await tx.ticket.deleteMany({ where: { order_id: order.id } })
-    await tx.participant.deleteMany({ where: { order_id: order.id } })
-    await tx.orderItem.deleteMany({ where: { order_id: order.id } })
-    await tx.order.delete({ where: { id: order.id } })
+    await tx.ticket.deleteMany({ where: { order_id: locked.id } })
+    await tx.participant.deleteMany({ where: { order_id: locked.id } })
+    await tx.orderItem.deleteMany({ where: { order_id: locked.id } })
+    await tx.order.delete({ where: { id: locked.id } })
   })
   return { id: order.id }
 }
@@ -4963,33 +5261,62 @@ export async function listEventCompanionPosts(slugOrId) {
       deleted_at: null,
       publication_status: 'Published',
       status: { not: 'Cancelled' },
+      visibility: 'public',
+      organization: { deleted_at: null },
       OR: [{ slug: slugOrId }, { id: slugOrId }]
     },
     select: { id: true }
   })
   if (!evt) throw new AppError('Event tidak ditemukan atau belum dipublikasikan.', 404, 'EVENT_NOT_FOUND')
 
-  const [posts, paidOrders, participants] = await Promise.all([
-    prisma.eventCompanionPost.findMany({
-      where: { event_id: evt.id },
-      orderBy: { created_at: 'desc' },
-      include: {
-        author: { select: { id: true, full_name: true, avatar_url: true, email: true } },
-        replies: {
-          orderBy: { created_at: 'asc' },
-          include: { author: { select: { id: true, full_name: true, avatar_url: true, email: true } } }
-        }
+  const posts = await prisma.eventCompanionPost.findMany({
+    where: { event_id: evt.id },
+    orderBy: { created_at: 'desc' },
+    take: 100,
+    include: {
+      author: { select: { id: true, full_name: true, avatar_url: true, email: true } },
+      replies: {
+        orderBy: { created_at: 'asc' },
+        include: { author: { select: { id: true, full_name: true, avatar_url: true, email: true } } }
       }
-    }),
-    prisma.order.findMany({
-      where: { event_id: evt.id, order_status: { not: 'Cancelled' } },
-      select: { customer_id: true }
-    }),
-    prisma.participant.findMany({
-      where: { event_id: evt.id, registration_status: { not: 'Cancelled' } },
-      select: { user_id: true, email: true }
-    })
-  ])
+    }
+  })
+
+  const authorIds = Array.from(
+    new Set(
+      posts.flatMap((p) => [p.author_id, ...p.replies.map((r) => r.author_id)]).filter(Boolean)
+    )
+  )
+  const authorEmails = Array.from(
+    new Set(
+      posts
+        .flatMap((p) => [p.author?.email, ...p.replies.map((r) => r.author?.email)])
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  )
+
+  const [paidOrders, participants] = authorIds.length || authorEmails.length
+    ? await Promise.all([
+        authorIds.length
+          ? prisma.order.findMany({
+              where: { event_id: evt.id, order_status: { not: 'Cancelled' }, customer_id: { in: authorIds } },
+              select: { customer_id: true }
+            })
+          : Promise.resolve([]),
+        prisma.participant.findMany({
+          where: {
+            event_id: evt.id,
+            registration_status: { not: 'Cancelled' },
+            OR: [
+              ...(authorIds.length ? [{ user_id: { in: authorIds } }] : []),
+              ...(authorEmails.length ? [{ email: { in: authorEmails } }] : [])
+            ]
+          },
+          select: { user_id: true, email: true }
+        })
+      ])
+    : [[], []]
 
   const holderIds = new Set([
     ...paidOrders.map((o) => o.customer_id),
@@ -5068,6 +5395,8 @@ export async function createEventCompanionPost(slugOrId, user, payload) {
       deleted_at: null,
       publication_status: 'Published',
       status: { not: 'Cancelled' },
+      visibility: 'public',
+      organization: { deleted_at: null },
       OR: [{ slug: slugOrId }, { id: slugOrId }]
     },
     select: { id: true }
@@ -5088,11 +5417,22 @@ export async function createEventCompanionPost(slugOrId, user, payload) {
       contact_note: payload.contact_note || null,
       notes: payload.notes,
       status: 'open'
+    },
+    include: {
+      author: { select: { id: true, full_name: true, avatar_url: true, email: true } }
     }
   })
 
-  const list = await listEventCompanionPosts(evt.id)
-  return list.find((p) => p.id === created.id) || created
+  return {
+    ...created,
+    author: {
+      id: created.author.id,
+      full_name: created.author.full_name,
+      avatar_url: created.author.avatar_url || null,
+      has_ticket: false
+    },
+    replies: []
+  }
 }
 
 export async function updateEventCompanionPost(postId, user, payload) {
@@ -5109,9 +5449,11 @@ export async function updateEventCompanionPost(postId, user, payload) {
 
   const existing = await prisma.eventCompanionPost.findUnique({ where: { id: postId } })
   if (!existing) throw new AppError('Postingan forum tidak ditemukan.', 404, 'POST_NOT_FOUND')
-  const customer = await ensureCustomerProfileForForum(user)
-  if (existing.author_id !== customer.id && existing.author_id !== user.id && user.role !== 'admin') {
-    throw new AppError('Anda hanya dapat mengubah ajakan milik sendiri.', 403, 'FORBIDDEN')
+  if (existing.author_id !== user.id && user.role !== 'admin') {
+    const existingCustomer = await prisma.customer.findUnique({ where: { id: user.id }, select: { id: true } })
+    if (!existingCustomer || existing.author_id !== existingCustomer.id) {
+      throw new AppError('Anda hanya dapat mengubah ajakan milik sendiri.', 403, 'FORBIDDEN')
+    }
   }
 
   const updated = await prisma.eventCompanionPost.update({
@@ -5121,11 +5463,17 @@ export async function updateEventCompanionPost(postId, user, payload) {
       ...(payload.slots_available !== undefined ? { slots_available: Number(payload.slots_available) } : {}),
       ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
       ...(payload.contact_note !== undefined ? { contact_note: payload.contact_note || null } : {})
+    },
+    include: {
+      author: { select: { id: true, full_name: true, avatar_url: true } },
+      replies: {
+        orderBy: { created_at: 'asc' },
+        include: { author: { select: { id: true, full_name: true, avatar_url: true } } }
+      }
     }
   })
 
-  const list = await listEventCompanionPosts(updated.event_id)
-  return list.find((p) => p.id === updated.id) || updated
+  return updated
 }
 
 export async function deleteEventCompanionPost(postId, user) {
@@ -5142,9 +5490,11 @@ export async function deleteEventCompanionPost(postId, user) {
 
   const existing = await prisma.eventCompanionPost.findUnique({ where: { id: postId } })
   if (!existing) throw new AppError('Postingan forum tidak ditemukan.', 404, 'POST_NOT_FOUND')
-  const customer = await ensureCustomerProfileForForum(user)
-  if (existing.author_id !== customer.id && existing.author_id !== user.id && user.role !== 'admin') {
-    throw new AppError('Anda hanya dapat menghapus ajakan milik sendiri.', 403, 'FORBIDDEN')
+  if (existing.author_id !== user.id && user.role !== 'admin') {
+    const existingCustomer = await prisma.customer.findUnique({ where: { id: user.id }, select: { id: true } })
+    if (!existingCustomer || existing.author_id !== existingCustomer.id) {
+      throw new AppError('Anda hanya dapat menghapus ajakan milik sendiri.', 403, 'FORBIDDEN')
+    }
   }
 
   await prisma.eventCompanionPost.delete({ where: { id: postId } })
@@ -5155,6 +5505,9 @@ export async function createEventCompanionReply(postId, user, payload) {
   if (!usePrisma()) {
     const post = (store.companionPosts || []).find((p) => p.id === postId)
     if (!post) throw new AppError('Postingan forum tidak ditemukan.', 404, 'POST_NOT_FOUND')
+    if (post.status === 'closed') {
+      throw new AppError('Ajakan ini sudah ditutup dan tidak menerima balasan baru.', 409, 'POST_CLOSED')
+    }
     const reply = {
       id: 'cmpr-' + Date.now(),
       post_id: postId,
@@ -5167,8 +5520,34 @@ export async function createEventCompanionReply(postId, user, payload) {
     return list.find((p) => p.id === post.id) || post
   }
 
-  const post = await prisma.eventCompanionPost.findUnique({ where: { id: postId } })
-  if (!post) throw new AppError('Postingan forum tidak ditemukan.', 404, 'POST_NOT_FOUND')
+  const post = await prisma.eventCompanionPost.findUnique({
+    where: { id: postId },
+    include: {
+      event: {
+        select: {
+          deleted_at: true,
+          publication_status: true,
+          status: true,
+          visibility: true,
+          organization: { select: { deleted_at: true } }
+        }
+      }
+    }
+  })
+  if (
+    !post ||
+    !post.event ||
+    post.event.deleted_at ||
+    post.event.publication_status !== 'Published' ||
+    post.event.status === 'Cancelled' ||
+    post.event.visibility !== 'public' ||
+    post.event.organization?.deleted_at
+  ) {
+    throw new AppError('Postingan forum atau event tidak ditemukan.', 404, 'POST_NOT_FOUND')
+  }
+  if (post.status === 'closed') {
+    throw new AppError('Ajakan ini sudah ditutup dan tidak menerima balasan baru.', 409, 'POST_CLOSED')
+  }
 
   const customer = await ensureCustomerProfileForForum(user)
   await prisma.eventCompanionReply.create({
@@ -5179,6 +5558,14 @@ export async function createEventCompanionReply(postId, user, payload) {
     }
   })
 
-  const list = await listEventCompanionPosts(post.event_id)
-  return list.find((p) => p.id === postId)
+  return prisma.eventCompanionPost.findUnique({
+    where: { id: postId },
+    include: {
+      author: { select: { id: true, full_name: true, avatar_url: true } },
+      replies: {
+        orderBy: { created_at: 'asc' },
+        include: { author: { select: { id: true, full_name: true, avatar_url: true } } }
+      }
+    }
+  })
 }

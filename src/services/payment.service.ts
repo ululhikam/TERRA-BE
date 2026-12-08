@@ -25,6 +25,7 @@ export type NormalizedGatewayState =
   | 'cancelled'
   | 'denied'
   | 'refunded'
+  | 'partial_refund'
   | 'failed'
 
 export function isMidtransConfigured(): boolean {
@@ -116,7 +117,7 @@ export function verifyMidtransSignature(
     throw new AppError('Signature webhook Midtrans tidak valid.', 401, 'INVALID_WEBHOOK_SIGNATURE')
   }
   const incomingMerchantId = String((payload as any)?.merchant_id || '').trim()
-  if (env.midtransMerchantId && incomingMerchantId && incomingMerchantId !== env.midtransMerchantId) {
+  if (env.midtransMerchantId && incomingMerchantId !== env.midtransMerchantId) {
     throw new AppError('Merchant ID webhook Midtrans tidak cocok.', 401, 'INVALID_MERCHANT_ID')
   }
   return true
@@ -142,7 +143,8 @@ export function mapMidtransTransactionState({
   if (txStatus === 'expire') return 'expired'
   if (txStatus === 'cancel') return 'cancelled'
   if (txStatus === 'deny') return 'denied'
-  if (txStatus === 'refund' || txStatus === 'partial_refund') return 'refunded'
+  if (txStatus === 'refund') return 'refunded'
+  if (txStatus === 'partial_refund') return 'partial_refund'
   return 'failed'
 }
 

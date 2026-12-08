@@ -55,12 +55,12 @@ async function assertCanMutateParticipants(user, eventId, allowCheckinOnly = fal
   }
 }
 
-router.get('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
+router.get('/events/:id/participants', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Participants'), requireEventModule('participants'), asyncHandler(async (req, res) => {
   const list = await db.listParticipants(req.params.id, req.query)
   return sendSuccess(res, list)
 }))
 
-router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('participants'), requireEventPermission('View Participants'), asyncHandler(async (req, res) => {
+router.get('/events/:id/participants/export', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Participants'), requireEventModule('participants'), asyncHandler(async (req, res) => {
   const list = await db.listParticipants(req.params.id)
   const header = [
     'No',

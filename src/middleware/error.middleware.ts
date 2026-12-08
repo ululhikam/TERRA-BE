@@ -105,14 +105,9 @@ export async function errorHandler(err: any, req: Request, res: Response, _next:
 
   let ticketCode: string | undefined
   const reqPath = String(req.originalUrl || req.url || '').split('?')[0]
-  const skipAmplification = reqPath.includes('/system-logs/client') && statusCode === 429
-  if (!skipAmplification) {
-    const severity: 'critical' | 'error' | 'warning' =
-      statusCode >= 500
-        ? 'critical'
-        : [401, 402, 403, 409, 429].includes(statusCode)
-          ? 'error'
-          : 'warning'
+  const shouldPersistError = statusCode >= 500
+  if (shouldPersistError) {
+    const severity: 'critical' | 'error' | 'warning' = 'critical'
     const actor = extractRequestActor(req)
     try {
       const saved = await recordSystemErrorLog({

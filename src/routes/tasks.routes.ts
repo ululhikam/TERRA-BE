@@ -27,11 +27,11 @@ async function assertTimelineOrTasksModule(eventId) {
 }
 
 // Schedules
-router.get('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('timeline'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), requireEventModule('timeline'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listSchedules(req.params.id))
 }))
 
-router.post('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventModule('timeline'), requireEventPermission('Manage Timeline'), validateBody(scheduleSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/schedules', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Timeline'), requireEventModule('timeline'), validateBody(scheduleSchema), asyncHandler(async (req, res) => {
   const item = await db.createSchedule(req.params.id, req.validatedBody)
   return sendSuccess(res, item, 'Jadwal ditambahkan.', 201)
 }))
@@ -79,11 +79,18 @@ router.get('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireAct
   return sendSuccess(res, await db.listTasks(req.params.id))
 }))
 
+async function assertTimelineOrTasksPlanAllowed(eventId: string, user: any) {
+  if (user?.role === 'admin') return
+  const ent = await pricingDb.ensureEventEntitlement(eventId)
+  const allowed = new Set(ent.allowed_modules || [])
+  if (!allowed.has('tasks') && !allowed.has('timeline')) {
+    throw new AppError('Paket event belum mengizinkan akses modul Tasks/Timeline.', 403, 'PLAN_UPGRADE_REQUIRED')
+  }
+}
+
 router.post('/events/:id/tasks', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Timeline'), validateBody(taskSchema), asyncHandler(async (req, res) => {
   await assertTimelineOrTasksModule(req.params.id)
-  if (req.user.role !== 'admin') {
-    await pricingDb.assertEventModuleAllowedByPlan(req.params.id, 'tasks')
-  }
+  await assertTimelineOrTasksPlanAllowed(req.params.id, req.user)
   const task = await db.createTask(req.params.id, req.validatedBody, req.user.id)
   return sendSuccess(res, task, 'Task / Checkpoint berhasil dibuat.', 201)
 }))
@@ -99,6 +106,7 @@ router.patch(
   validateBody(taskUpdateSchema),
   asyncHandler(async (req, res) => {
     await assertTimelineOrTasksModule(req.resolvedEventId)
+    await assertTimelineOrTasksPlanAllowed(req.resolvedEventId, req.user)
     const task = await db.updateTask(req.params.id, req.validatedBody)
     return sendSuccess(res, task, 'Task diperbarui.')
   })
@@ -114,6 +122,7 @@ router.delete(
   }),
   asyncHandler(async (req, res) => {
     await assertTimelineOrTasksModule(req.resolvedEventId)
+    await assertTimelineOrTasksPlanAllowed(req.resolvedEventId, req.user)
     return sendSuccess(res, await db.deleteTask(req.params.id), 'Task dan sub-task terkait dihapus.')
   })
 )
@@ -129,6 +138,7 @@ router.post(
   validateBody(taskCommentSchema),
   asyncHandler(async (req, res) => {
     await assertTimelineOrTasksModule(req.resolvedEventId)
+    await assertTimelineOrTasksPlanAllowed(req.resolvedEventId, req.user)
     const comment = await db.addTaskComment(req.params.id, req.user, req.validatedBody.content)
     return sendSuccess(res, comment, 'Komentar ditambahkan.', 201)
   })

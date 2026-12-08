@@ -262,12 +262,18 @@ router.get('/documents/:id/download', requireAuth, asyncHandler(async (req, res)
   if (!doc.file_path || !String(doc.file_path).startsWith(`events/${doc.event_id}/`)) {
     throw new AppError('Path dokumen tidak valid untuk event ini.', 403, 'FORBIDDEN_DOCUMENT_PATH')
   }
+  const evt = await db.getEventOrThrow(doc.event_id)
   if (!(await db.isModuleEnabled(doc.event_id, 'documents'))) {
     throw new AppError('Modul dokumen sedang tidak aktif pada event ini.', 403, 'MODULE_DISABLED')
   }
-  if (doc.visibility !== 'public' && req.user.role !== 'admin') {
+  const isPublicPublished =
+    doc.visibility === 'public' &&
+    evt.publication_status === 'Published' &&
+    evt.status !== 'Cancelled' &&
+    evt.visibility === 'public'
+  if (!isPublicPublished && req.user.role !== 'admin') {
     if (req.user.role !== 'organizer') {
-      throw new AppError('Anda tidak memiliki izin mengunduh dokumen internal event ini.', 403, 'FORBIDDEN_PERMISSION')
+      throw new AppError('Anda tidak memiliki izin mengunduh dokumen event ini.', 403, 'FORBIDDEN_PERMISSION')
     }
     const perms = await db.getUserEventPermissions(req.user, doc.event_id)
     if (!perms.includes('View Event')) {

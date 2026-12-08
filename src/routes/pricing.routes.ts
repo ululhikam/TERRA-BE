@@ -39,14 +39,20 @@ router.post('/events/:id/subscription/trial', requireAuth, requireOrganizerOrAdm
   return sendSuccess(res, entitlement, '14 Days Pro Access berhasil diaktifkan untuk event ini!', 201)
 }))
 
-router.post('/events/:id/subscription/apply-bundle', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(applyBundleSchema), asyncHandler(async (req, res) => {
-  const entitlement = await pricingDb.applyBundleCreditToEvent(req.params.id, req.validatedBody.bundle_credit_id, req.user)
-  return sendSuccess(res, entitlement, 'Kuota bundle berhasil diterapkan ke event ini.')
+router.post('/events/:id/subscription/apply-bundle', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (_req, _res) => {
+  throw new AppError(
+    'Endpoint bundle per-event telah dinonaktifkan. Gunakan langganan Rp 50.000/bulan.',
+    410,
+    'LEGACY_BILLING_DISABLED'
+  )
 }))
 
-router.post('/events/:id/subscription/downgrade', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), validateBody(downgradePlanSchema), asyncHandler(async (req, res) => {
-  const entitlement = await pricingDb.downgradeEventPlan(req.params.id, req.validatedBody.plan_code, req.user)
-  return sendSuccess(res, entitlement, `Paket event diturunkan ke ${entitlement.plan_name}. Semua data historis tetap tersimpan.`)
+router.post('/events/:id/subscription/downgrade', requireAuth, requireOrganizerOrAdmin, requireEventPermission('Edit Event'), asyncHandler(async (_req, _res) => {
+  throw new AppError(
+    'Endpoint downgrade paket per-event telah dinonaktifkan. Gunakan langganan Rp 50.000/bulan.',
+    410,
+    'LEGACY_BILLING_DISABLED'
+  )
 }))
 
 // Organizer Billing Transactions, Checkout, Proof Upload (to Supabase bucket) & Audit Logs

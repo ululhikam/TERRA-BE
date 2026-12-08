@@ -1429,7 +1429,7 @@ class BackendStore {
     return order
   }
 
-  validateOrCheckIn(codeOrQr, station, operatorId, commitCheckIn = true, eventId = null) {
+  validateOrCheckIn(codeOrQr, station, operatorId, commitCheckIn = true, eventId = null, mode = 'qr') {
     const parsed = parseTicketQrPayload(codeOrQr)
     const raw = parsed.raw
     const cleanCode = parsed.ticketCode
@@ -1449,9 +1449,20 @@ class BackendStore {
     if (evt && evt.status === 'Cancelled') {
       throw new AppError('Event telah dibatalkan sehingga check-in ditutup.', 409, 'EVENT_CANCELLED')
     }
-    if (parsed.isTerraQr && parsed.eventId && ticket.event_id !== parsed.eventId) {
-      throw new AppError('Payload QR Code tidak sesuai dengan event tiket.', 400, 'INVALID_QR_PAYLOAD')
+    if (parsed.isTerraQr) {
+      if (parsed.eventId && ticket.event_id !== parsed.eventId) {
+        throw new AppError('Payload QR Code tidak sesuai dengan event tiket.', 400, 'INVALID_QR_PAYLOAD')
+      }
+      const hashMatches = Boolean(ticket.qr_token_hash && ticket.qr_token_hash === hashed)
+      const payloadMatches = Boolean(ticket.qr_payload && ticket.qr_payload === raw)
+      if (!hashMatches && !payloadMatches) {
+        throw new AppError('Token QR Code tidak valid atau telah dimodifikasi.', 400, 'INVALID_QR_SIGNATURE')
+      }
     }
+    const resolvedStation =
+      mode === 'manual' && !String(station || '').includes('[Manual]')
+        ? `${station || 'Gate A - Main Lobby'} [Manual]`
+        : station
     if (eventId && ticket.event_id !== eventId) {
       throw new AppError(
         `Tiket ${ticket.ticket_code} terdaftar untuk event lain dan tidak berlaku di gate ini.`,
@@ -1493,7 +1504,7 @@ class BackendStore {
       ticket_code: ticket.ticket_code,
       participant_name: ticket.participant_name,
       ticket_type: ticket.ticket_type,
-      station,
+      station: resolvedStation,
       checked_in_by: operatorId,
       checked_in_at: ticket.used_at
     }

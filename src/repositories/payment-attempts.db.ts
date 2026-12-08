@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { prisma, isDatabaseConfigured } from '../config/prisma.js'
+import { prisma, isDatabaseConfigured, runTransaction } from '../config/prisma.js'
 import { store } from './store.js'
 import { AppError } from '../utils/response.js'
 
@@ -107,29 +107,43 @@ export async function createPaymentAttempt(input: CreatePaymentAttemptInput) {
     return cloneAttempt(attempt)
   }
 
-  const existing = await prisma.paymentAttempt.findUnique({ where: { gateway_order_id: gatewayOrderId } })
-  if (existing) {
-    if (Number(existing.gross_amount) !== grossAmount) {
-      throw new AppError('Nominal payment attempt berbeda dengan transaksi yang sudah ada.', 409, 'PAYMENT_ATTEMPT_AMOUNT_MISMATCH')
-    }
-    return existing
-  }
-
-  await supersedeCurrentPaymentAttempt(localType, localId, gatewayOrderId)
-
   try {
-    return await prisma.paymentAttempt.create({
-      data: {
-        local_type: localType,
-        local_id: localId,
-        gateway: 'midtrans',
-        gateway_order_id: gatewayOrderId,
-        gross_amount: grossAmount,
-        status: input.status || 'pending',
-        is_current: true,
-        expires_at: toDate(input.expiresAt),
-        raw_status: normalizeRawStatus(input.rawStatus)
+    return await runTransaction(async (tx) => {
+      const existing = await tx.paymentAttempt.findUnique({ where: { gateway_order_id: gatewayOrderId } })
+      if (existing) {
+        if (Number(existing.gross_amount) !== grossAmount) {
+          throw new AppError('Nominal payment attempt berbeda dengan transaksi yang sudah ada.', 409, 'PAYMENT_ATTEMPT_AMOUNT_MISMATCH')
+        }
+        return existing
       }
+
+      await tx.paymentAttempt.updateMany({
+        where: {
+          local_type: localType,
+          local_id: localId,
+          is_current: true,
+          gateway_order_id: { not: gatewayOrderId }
+        },
+        data: {
+          is_current: false,
+          superseded_at: new Date(),
+          status: 'superseded'
+        }
+      })
+
+      return tx.paymentAttempt.create({
+        data: {
+          local_type: localType,
+          local_id: localId,
+          gateway: 'midtrans',
+          gateway_order_id: gatewayOrderId,
+          gross_amount: grossAmount,
+          status: input.status || 'pending',
+          is_current: true,
+          expires_at: toDate(input.expiresAt),
+          raw_status: normalizeRawStatus(input.rawStatus)
+        }
+      })
     })
   } catch (err: any) {
     if (err?.code === 'P2002') {
@@ -227,6 +241,22 @@ export async function supersedeCurrentPaymentAttempt(
   return Number(result?.count || 0)
 }
 
+const TERMINAL_SETTLED_ATTEMPT_STATUSES = new Set(['settled', 'refunded', 'chargeback'])
+const ALLOWED_FROM_SETTLED = new Set(['settled', 'refunded', 'chargeback', 'late_settlement_conflict'])
+
+function resolveMonotonicAttemptStatus(currentStatus: string, nextStatus: string | undefined): string | undefined {
+  if (nextStatus === undefined) return undefined
+  const curr = String(currentStatus || '').toLowerCase()
+  const next = String(nextStatus || '').toLowerCase()
+  if (curr === 'settled' && !ALLOWED_FROM_SETTLED.has(next)) {
+    return currentStatus
+  }
+  if ((curr === 'refunded' || curr === 'chargeback') && !TERMINAL_SETTLED_ATTEMPT_STATUSES.has(next)) {
+    return currentStatus
+  }
+  return nextStatus
+}
+
 export async function updatePaymentAttempt(gatewayOrderId: string, patch: PaymentAttemptPatch) {
   const cleanId = clean(gatewayOrderId)
   if (!cleanId) throw new AppError('Payment attempt tidak ditemukan.', 404, 'PAYMENT_ATTEMPT_NOT_FOUND')
@@ -239,7 +269,8 @@ export async function updatePaymentAttempt(gatewayOrderId: string, patch: Paymen
       assertUniqueTransactionIdMemory(cleanId, patch.transaction_id)
     }
 
-    if (patch.status !== undefined) attempt.status = patch.status
+    const nextStatus = resolveMonotonicAttemptStatus(attempt.status, patch.status)
+    if (nextStatus !== undefined) attempt.status = nextStatus
     if (patch.is_current !== undefined) attempt.is_current = Boolean(patch.is_current)
     if (patch.superseded_at !== undefined) attempt.superseded_at = toDate(patch.superseded_at)?.toISOString() || null
     if (patch.transaction_id !== undefined) attempt.transaction_id = clean(patch.transaction_id) || null
@@ -269,7 +300,8 @@ export async function updatePaymentAttempt(gatewayOrderId: string, patch: Paymen
   }
 
   const data: Record<string, any> = {}
-  if (patch.status !== undefined) data.status = patch.status
+  const nextStatus = resolveMonotonicAttemptStatus(existing.status, patch.status)
+  if (nextStatus !== undefined) data.status = nextStatus
   if (patch.is_current !== undefined) data.is_current = Boolean(patch.is_current)
   if (patch.superseded_at !== undefined) data.superseded_at = toDate(patch.superseded_at)
   if (patch.transaction_id !== undefined) data.transaction_id = clean(patch.transaction_id) || null

@@ -33,19 +33,6 @@ export const supabasePublic: SupabaseClient | null =
       })
     : null
 
-export const supabaseOAuth: SupabaseClient | null =
-  isSupabaseEnabled &&
-  env.supabaseAnonKey &&
-  !env.supabaseAnonKey.includes('your-supabase')
-    ? createClient(env.supabaseUrl, env.supabaseAnonKey, {
-        auth: {
-          flowType: 'implicit',
-          autoRefreshToken: false,
-          persistSession: false
-        }
-      })
-    : null
-
 export async function checkSupabaseHealth() {
   if (!isSupabaseEnabled || !supabaseAdmin) {
     return { configured: false, connected: false, mode: 'in-memory-fallback' }

@@ -527,6 +527,7 @@ export async function createOrReuseSubscriptionCheckout(user, { organization_id 
         (t) =>
           t.organizer_id === user.id &&
           t.status === 'Pending' &&
+          (!organization_id || t.organization_id === organization_id) &&
           Number(t.final_amount_idr) === SUBSCRIPTION_PRICE_IDR &&
           (!t.expires_at || new Date(t.expires_at).getTime() > now)
       )
@@ -535,6 +536,7 @@ export async function createOrReuseSubscriptionCheckout(user, { organization_id 
       const existingPending = await prisma.billingTransaction.findFirst({
         where: {
           organizer_id: user.id,
+          ...(organization_id ? { organization_id } : {}),
           status: 'Pending',
           final_amount_idr: SUBSCRIPTION_PRICE_IDR,
           expires_at: { gt: new Date() }
@@ -1683,13 +1685,18 @@ export async function adminCreateBillingTransaction(payload: Record<string, any>
   })
 
   if (status === 'Paid' && organizerId) {
+    const existingOrgUser = await prisma.organizer.findUnique({ where: { id: organizerId } }).catch(() => null)
+    const currentExpiry = existingOrgUser?.subscription_expires_at
+      ? new Date(existingOrgUser.subscription_expires_at).getTime()
+      : 0
+    const baseTime = Math.max(Date.now(), Number.isNaN(currentExpiry) ? 0 : currentExpiry)
     await prisma.organizer
       .update({
         where: { id: organizerId },
         data: {
           subscription_plan: created.plan_code,
           subscription_status: 'active',
-          subscription_expires_at: new Date(Date.now() + SUBSCRIPTION_DURATION_DAYS * 86400 * 1000)
+          subscription_expires_at: new Date(baseTime + SUBSCRIPTION_DURATION_DAYS * 86400 * 1000)
         }
       })
       .catch(() => {})
@@ -1801,6 +1808,7 @@ export async function updateBillingPaymentSession(txId: string, patch: Record<st
       ...(patch.payment_redirect_url !== undefined ? { payment_redirect_url: patch.payment_redirect_url } : {}),
       ...(patch.payment_reference !== undefined ? { payment_reference: patch.payment_reference } : {}),
       ...(patch.paid_at !== undefined ? { paid_at: patch.paid_at } : {}),
+      ...(patch.expires_at !== undefined ? { expires_at: patch.expires_at } : {}),
       ...(patch.payment_metadata !== undefined
         ? { payment_metadata: { ...(tx.payment_metadata || {}), ...patch.payment_metadata } }
         : {}),
@@ -1825,6 +1833,7 @@ export async function updateBillingPaymentSession(txId: string, patch: Record<st
       ...(patch.payment_redirect_url !== undefined ? { payment_redirect_url: patch.payment_redirect_url } : {}),
       ...(patch.payment_reference !== undefined ? { payment_reference: patch.payment_reference } : {}),
       ...(patch.paid_at !== undefined ? { paid_at: patch.paid_at } : {}),
+      ...(patch.expires_at !== undefined ? { expires_at: patch.expires_at } : {}),
       ...(mergedMeta !== undefined ? { payment_metadata: mergedMeta } : {})
     }
   })
@@ -1840,25 +1849,29 @@ export async function settleOrUpdateBillingFromGateway(
     return { alreadySettled: false, transaction: existing }
   }
 
+  const { signature_key: _sig, ...sanitizedGatewayPayload } = gatewayPayload || {}
+
   if (normalizedState === 'settled') {
     if (existing.status === 'Paid') {
       return { alreadySettled: true, transaction: existing }
     }
-    await updateBillingPaymentSession(existing.id, {
-      payment_provider: 'midtrans',
-      payment_method: gatewayPayload.payment_type || existing.payment_method || 'midtrans_snap',
-      payment_reference: gatewayPayload.transaction_id || existing.payment_reference || null,
-      paid_at: new Date(),
-      payment_metadata: gatewayPayload
-    })
     const verified = await adminVerifyBillingTransaction(
       existing.id,
       { id: 'midtrans-gateway', role: 'admin' },
       {
         status: 'Paid',
-        admin_notes: `Settled otomatis via Midtrans (${gatewayPayload.payment_type || 'snap'} • ${gatewayPayload.transaction_id || existing.invoice_number})`
+        admin_notes: `Settled otomatis via Midtrans (${sanitizedGatewayPayload.payment_type || 'snap'} • ${sanitizedGatewayPayload.transaction_id || existing.invoice_number})`
       }
     )
+    if (verified.status === 'Paid') {
+      await updateBillingPaymentSession(existing.id, {
+        payment_provider: 'midtrans',
+        payment_method: sanitizedGatewayPayload.payment_type || existing.payment_method || 'midtrans_snap',
+        payment_reference: sanitizedGatewayPayload.transaction_id || existing.payment_reference || null,
+        paid_at: new Date(),
+        payment_metadata: sanitizedGatewayPayload
+      })
+    }
     return { alreadySettled: false, transaction: verified }
   }
 
@@ -1903,9 +1916,9 @@ export async function settleOrUpdateBillingFromGateway(
 
   const updated = await updateBillingPaymentSession(existing.id, {
     payment_provider: 'midtrans',
-    payment_method: gatewayPayload.payment_type || existing.payment_method || 'midtrans_snap',
-    payment_reference: gatewayPayload.transaction_id || existing.payment_reference || null,
-    payment_metadata: gatewayPayload
+    payment_method: sanitizedGatewayPayload.payment_type || existing.payment_method || 'midtrans_snap',
+    payment_reference: sanitizedGatewayPayload.transaction_id || existing.payment_reference || null,
+    payment_metadata: sanitizedGatewayPayload
   })
   return { alreadySettled: false, transaction: updated }
 }

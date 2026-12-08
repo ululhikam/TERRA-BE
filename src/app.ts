@@ -5,7 +5,7 @@ import cors from 'cors'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
 import { env } from './config/env.js'
-import passport from './config/passport.js'
+import passport, { verifyOAuthToken } from './config/passport.js'
 import apiV1Router from './routes/index.js'
 import { requestLogger } from './middleware/logger.middleware.js'
 import { notFoundHandler, errorHandler } from './middleware/error.middleware.js'
@@ -35,13 +35,10 @@ app.use(
       if (env.nodeEnv !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)) {
         return callback(null, true)
       }
-      if (/^https:\/\/([a-z0-9-]+\.)*concern\.web\.id$/i.test(normalized)) {
+      if (/^https:\/\/terra\.concern\.web\.id$/i.test(normalized)) {
         return callback(null, true)
       }
       if (/^https:\/\/(terra-concern|frontend-[a-z0-9-]+-concern2)\.vercel\.app$/i.test(normalized)) {
-        return callback(null, true)
-      }
-      if (/^https:\/\/([a-z0-9-]+\.)*midtrans\.com$/i.test(normalized)) {
         return callback(null, true)
       }
       return callback(new Error('Origin tidak diizinkan oleh CORS policy'))
@@ -57,7 +54,12 @@ function buildRateLimitKey(req: express.Request): string {
   const authHeader = String(req.headers.authorization || '')
   if (authHeader.startsWith('Bearer ') && authHeader.length > 17) {
     const token = authHeader.slice(7).trim()
-    return `tok:${createHash('sha256').update(token).digest('hex').slice(0, 24)}`
+    if (token.startsWith('oauth-jwt.')) {
+      const verified = verifyOAuthToken(token)
+      if (verified?.id) {
+        return `usr:${verified.id}`
+      }
+    }
   }
   return req.ip || 'unknown'
 }

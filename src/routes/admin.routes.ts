@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { Router } from 'express'
 import { requireAuth } from '../middleware/auth.middleware.js'
 import { requireAdmin } from '../middleware/role.middleware.js'
@@ -60,7 +61,7 @@ router.post('/admin/users', validateBody(adminUserCreateSchema), asyncHandler(as
       user_metadata: { full_name, role, ...(organization_name ? { organization_name } : {}) }
     })
     if (createError && !(createError.message || '').toLowerCase().includes('already')) {
-      throw new AppError(createError.message || 'Gagal membuat akun auth di Supabase.', 400, 'AUTH_CREATE_FAILED')
+      throw new AppError('Gagal membuat akun autentikasi user.', 400, 'AUTH_CREATE_FAILED')
     }
     if (createdData?.user?.id) {
       authUserId = createdData.user.id
@@ -81,18 +82,32 @@ router.post('/admin/users', validateBody(adminUserCreateSchema), asyncHandler(as
   return sendSuccess(res, result, `Akun ${role} "${full_name}" berhasil ditambahkan.`, 201)
 }))
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 router.patch('/admin/users/:id', validateBody(adminUserUpdateSchema), asyncHandler(async (req, res) => {
+  const rawPassword = req.validatedBody.password
   const body = { ...req.validatedBody }
   if (body.password) {
     body.password_hash = hashPassword(body.password)
     delete body.password
   }
   const updated = await db.adminUpdateUser(req.params.id, body, req.user.id)
+  if (isSupabaseEnabled && supabaseAdmin && UUID_RE.test(req.params.id)) {
+    const sbPatch: Record<string, any> = {}
+    if (body.email) sbPatch.email = body.email
+    if (rawPassword) sbPatch.password = rawPassword
+    if (Object.keys(sbPatch).length > 0) {
+      await supabaseAdmin.auth.admin.updateUserById(req.params.id, sbPatch).catch(() => {})
+    }
+  }
   return sendSuccess(res, updated, `Data pengguna "${updated.full_name || updated.email}" diperbarui.`)
 }))
 
 router.delete('/admin/users/:id', asyncHandler(async (req, res) => {
   const result = await db.adminDeleteUser(req.params.id, req.user.id)
+  if (isSupabaseEnabled && supabaseAdmin && UUID_RE.test(req.params.id)) {
+    await supabaseAdmin.auth.admin.deleteUser(req.params.id).catch(() => {})
+  }
   return sendSuccess(res, result, 'Pengguna berhasil dihapus.')
 }))
 
@@ -101,13 +116,20 @@ router.patch('/admin/users/:id/status', validateBody(adminUserStatusSchema), asy
     throw new AppError('Tidak dapat menangguhkan akun Superadmin yang sedang aktif digunakan.', 400, 'CANNOT_SUSPEND_SELF')
   }
   const user = await db.updateAdminUserStatus(req.params.id, req.validatedBody.is_suspended)
+  if (isSupabaseEnabled && supabaseAdmin && UUID_RE.test(req.params.id)) {
+    await supabaseAdmin.auth.admin
+      .updateUserById(req.params.id, {
+        ban_duration: req.validatedBody.is_suspended ? '876000h' : 'none'
+      })
+      .catch(() => {})
+  }
   return sendSuccess(res, user, 'Status user diperbarui.')
 }))
 
 router.post('/admin/organizers', validateBody(adminCreateOrganizerSchema), asyncHandler(async (req, res) => {
   const { full_name, organization_name, email, phone, password, plan, duration_days } = req.validatedBody
 
-  let authUserId = `orgu-${Date.now()}`
+  let authUserId = `orgu-${crypto.randomUUID()}`
   if (isSupabaseEnabled && supabaseAdmin) {
     const { data: createdData, error: createError } = await supabaseAdmin.auth.admin.createUser({
       email,
@@ -116,7 +138,7 @@ router.post('/admin/organizers', validateBody(adminCreateOrganizerSchema), async
       user_metadata: { full_name, role: 'organizer', organization_name }
     })
     if (createError && !(createError.message || '').toLowerCase().includes('already')) {
-      throw new AppError(createError.message || 'Gagal membuat akun auth organizer di Supabase.', 400, 'AUTH_CREATE_FAILED')
+      throw new AppError('Gagal membuat akun autentikasi organizer.', 400, 'AUTH_CREATE_FAILED')
     }
     if (createdData?.user?.id) {
       authUserId = createdData.user.id

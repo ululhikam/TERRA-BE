@@ -415,8 +415,9 @@ describe('TERRA Backend API v1 Integration Tests', () => {
       id: 'usr-google-12345',
       email: 'googlebuyer@example.com',
       full_name: 'Google Buyer',
-      role: 'customer'
+      role: 'customer' as const
     }
+    store.users.push(googleUser as any)
     const token = signOAuthToken(googleUser)
     assert.ok(token.startsWith('oauth-jwt.'))
 
@@ -424,6 +425,11 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     assert.equal(meRes.status, 200)
     assert.equal(meRes.data.data.user.email, 'googlebuyer@example.com')
     assert.equal(meRes.data.data.user.role, 'customer')
+
+    // Deleting user immediately invalidates existing OAuth JWT
+    store.users = store.users.filter((u) => u.id !== googleUser.id)
+    const afterDeleteRes = await request('/auth/me', { token })
+    assert.equal(afterDeleteRes.status, 401)
   })
 
   it('validates and handles multipart media uploads for Supabase Storage bucket', async () => {
@@ -766,7 +772,7 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     assert.equal(validCheckin.data.data.ticket.status, 'Used')
   })
 
-  it('enforces Paid Ticket Pending Policy and activates QR on organizer payment verification', async () => {
+  it('enforces Paid Ticket Pending Policy (Midtrans-only, non-refundable) and QR/manual check-in security', async () => {
     const paidOrder = await request('/orders', {
       method: 'POST',
       token: 'demo-token-customer',
@@ -789,45 +795,92 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     assert.equal(paidOrder.data.data.email_status.sent, false)
 
     const orderId = paidOrder.data.data.order.id
+    const orderNumber = paidOrder.data.data.order.order_number
+    const grossStr = `${Number(paidOrder.data.data.order.total)}.00`
     const ticketCode = paidOrder.data.data.tickets[0].ticket_code
 
     // Pending ticket cannot be checked in
     const blockedCheckin = await request('/tickets/check-in', {
       method: 'POST',
       token: 'demo-token-organizer',
-      body: { code: ticketCode, station: 'VIP Gate', event_id: 'evt-1' }
+      body: { code: ticketCode, station: 'VIP Gate', event_id: 'evt-1', mode: 'manual' }
     })
     assert.equal(blockedCheckin.status, 409)
     assert.equal(blockedCheckin.data.error.code, 'TICKET_PAYMENT_PENDING')
 
-    // Customer submits payment proof
+    // Manual payment proof & manual verification are disabled (Midtrans-only policy)
     const proofRes = await request(`/orders/${orderId}/payment-proof`, {
       method: 'POST',
       token: 'demo-token-customer',
       body: { payment_proof_url: 'https://example.com/proof-transfer.png', payment_notes: 'Transfer BCA an Raka' }
     })
-    assert.equal(proofRes.status, 200)
-    assert.equal(proofRes.data.data.payment_proof_url, 'https://example.com/proof-transfer.png')
+    assert.equal(proofRes.status, 410)
+    assert.equal(proofRes.data.error.code, 'MANUAL_PAYMENT_DISABLED')
 
-    // Organizer verifies payment -> activates order & QR ticket and sends QR email
     const verifyRes = await request(`/events/evt-1/orders/${orderId}/verify-payment`, {
       method: 'POST',
       token: 'demo-token-organizer'
     })
-    assert.equal(verifyRes.status, 200)
-    assert.equal(verifyRes.data.data.order.order_status, 'Confirmed')
-    assert.equal(verifyRes.data.data.order.payment_status, 'Verified')
-    assert.equal(verifyRes.data.data.tickets[0].status, 'Active')
-    assert.equal(verifyRes.data.data.email_status.sent, true)
+    assert.equal(verifyRes.status, 410)
+    assert.equal(verifyRes.data.error.code, 'MANUAL_PAYMENT_DISABLED')
 
-    // Check-in succeeds after payment verified
+    // Settle via Midtrans webhook
+    const prevKey = env.midtransServerKey
+    const prevMerchant = env.midtransMerchantId
+    env.midtransServerKey = 'SB-Mid-server-TERRA-TEST-SECRET'
+    env.midtransMerchantId = ''
+    try {
+      const sig = computeMidtransSignature({
+        orderId: orderNumber,
+        statusCode: '200',
+        grossAmount: grossStr,
+        serverKey: env.midtransServerKey
+      })
+      const settleHook = await request('/payments/midtrans/webhook', {
+        method: 'POST',
+        body: {
+          order_id: orderNumber,
+          status_code: '200',
+          gross_amount: grossStr,
+          transaction_status: 'settlement',
+          payment_type: 'qris',
+          transaction_id: `mid-tx-vip-${Date.now()}`,
+          signature_key: sig
+        }
+      })
+      assert.equal(settleHook.status, 200)
+      assert.equal(settleHook.data.data.order_status, 'Confirmed')
+    } finally {
+      env.midtransServerKey = prevKey
+      env.midtransMerchantId = prevMerchant
+    }
+
+    // Paid order cannot be cancelled/refunded (non-refundable policy)
+    const cancelPaid = await request(`/orders/${orderId}/cancel`, {
+      method: 'POST',
+      token: 'demo-token-organizer'
+    })
+    assert.equal(cancelPaid.status, 409)
+    assert.equal(cancelPaid.data.error.code, 'ORDER_NON_REFUNDABLE')
+
+    // Forged TERRA QR payload with bogus token is rejected
+    const forgedQr = await request('/tickets/check-in', {
+      method: 'POST',
+      token: 'demo-token-organizer',
+      body: { code: `TERRA:${ticketCode}:evt-1:FORGED-TOKEN-999`, station: 'VIP Gate', event_id: 'evt-1' }
+    })
+    assert.equal(forgedQr.status, 400)
+    assert.equal(forgedQr.data.error.code, 'INVALID_QR_SIGNATURE')
+
+    // Manual ticket_code entry succeeds as camera-error fallback and tags [Manual]
     const checkinAfter = await request('/tickets/check-in', {
       method: 'POST',
       token: 'demo-token-organizer',
-      body: { code: ticketCode, station: 'VIP Gate', event_id: 'evt-1' }
+      body: { code: ticketCode, station: 'VIP Gate', event_id: 'evt-1', mode: 'manual' }
     })
     assert.equal(checkinAfter.status, 200)
     assert.equal(checkinAfter.data.data.ticket.status, 'Used')
+    assert.ok(String(checkinAfter.data.data.checkin.station).includes('[Manual]'))
   })
 
   it('builds Resend-compatible CID inline QR email HTML and preserves attachment contentId', () => {
@@ -966,6 +1019,8 @@ describe('TERRA Backend API v1 Integration Tests', () => {
       return originalFetch(input, init)
     }) as any
 
+    const prevMerchantId = env.midtransMerchantId
+    env.midtransMerchantId = ''
     try {
       // 1. Public config endpoint exposes client_key & snap_js_url, NEVER server_key
       const cfgRes = await request('/payments/config')
@@ -1213,6 +1268,7 @@ describe('TERRA Backend API v1 Integration Tests', () => {
       assert.equal(unknownOrderRes.data.data.acknowledged, true)
       assert.equal(unknownOrderRes.data.data.ignored, true)
     } finally {
+      env.midtransMerchantId = prevMerchantId
       globalThis.fetch = originalFetch
       env.midtransServerKey = prevServerKey
       env.midtransClientKey = prevClientKey
@@ -1371,7 +1427,9 @@ describe('TERRA Backend API v1 Integration Tests', () => {
     const sOrderNum = settledOrder.data.data.order.order_number
     const sGross = `${Number(settledOrder.data.data.order.total)}.00`
     const sPrevKey = env.midtransServerKey
+    const sPrevMerchant = env.midtransMerchantId
     env.midtransServerKey = 'SB-Mid-server-TERRA-TEST-SECRET'
+    env.midtransMerchantId = ''
     try {
       const sSig = computeMidtransSignature({
         orderId: sOrderNum,
@@ -1394,6 +1452,7 @@ describe('TERRA Backend API v1 Integration Tests', () => {
       assert.equal(settleHook.status, 200)
     } finally {
       env.midtransServerKey = sPrevKey
+      env.midtransMerchantId = sPrevMerchant
     }
 
     const finAfterSettle = await request('/events/evt-1/finance/summary', {

@@ -34,9 +34,23 @@ const OTP_MAX_ATTEMPTS = 5
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000
 const otpCooldownMap = new Map<string, number>()
 
-function checkAndMarkOtpCooldown(key: string) {
+function checkAndMarkOtpCooldown(key: string, dbOtpExpiresAt?: string | Date | null) {
   if (process.env.NODE_ENV === 'test' || env.nodeEnv === 'test') return
   const now = Date.now()
+  if (dbOtpExpiresAt) {
+    const expMs = new Date(dbOtpExpiresAt).getTime()
+    if (!Number.isNaN(expMs)) {
+      const lastSentAt = expMs - OTP_TTL_MS
+      if (now - lastSentAt < OTP_RESEND_COOLDOWN_MS) {
+        const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - lastSentAt)) / 1000)
+        throw new AppError(
+          `Tunggu ${waitSec} detik sebelum meminta kode OTP baru.`,
+          429,
+          'OTP_COOLDOWN'
+        )
+      }
+    }
+  }
   const prev = otpCooldownMap.get(key) || 0
   if (now - prev < OTP_RESEND_COOLDOWN_MS) {
     const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - prev)) / 1000)
@@ -81,22 +95,27 @@ function generateOtpCode() {
   return String(crypto.randomInt(100000, 1000000))
 }
 
-function hashOtpCode(code: string, userId?: string) {
+function hashOtpCode(code: string, userId?: string, purpose: 'email_verify' | 'password_reset' = 'email_verify') {
   const normalized = String(code).trim()
   if (userId) {
     return `hmac:${crypto
       .createHmac('sha256', env.oauthJwtSecret)
-      .update(`${userId}:${normalized}`)
+      .update(`${userId}:${purpose}:${normalized}`)
       .digest('hex')}`
   }
   return crypto.createHash('sha256').update(normalized).digest('hex')
 }
 
-function verifyOtpHash(code: string, storedHash?: string | null, userId?: string): boolean {
+function verifyOtpHash(
+  code: string,
+  storedHash?: string | null,
+  userId?: string,
+  purpose: 'email_verify' | 'password_reset' = 'email_verify'
+): boolean {
   if (!storedHash) return false
   const expected = String(storedHash)
   const candidate = expected.startsWith('hmac:') && userId
-    ? hashOtpCode(code, userId)
+    ? hashOtpCode(code, userId, purpose)
     : hashOtpCode(code)
   const subBuf = Buffer.from(candidate, 'utf8')
   const expBuf = Buffer.from(expected, 'utf8')
@@ -380,7 +399,7 @@ router.post('/auth/register', validateBody(registerSchema), asyncHandler(async (
     role,
     provider: 'email',
     email_verified: false,
-    otp_code_hash: hashOtpCode(otpCode, authUserId),
+    otp_code_hash: hashOtpCode(otpCode, authUserId, 'email_verify'),
     otp_expires_at: otpExpiresAt,
     otp_attempts: 0,
     ...(role === 'organizer'
@@ -445,7 +464,7 @@ router.post('/auth/verify-otp', validateBody(verifyOtpSchema), asyncHandler(asyn
     throw new AppError('Terlalu banyak percobaan OTP salah. Silakan kirim ulang kode OTP baru.', 429, 'OTP_MAX_ATTEMPTS')
   }
 
-  const matched = verifyOtpHash(otp_code, user.otp_code_hash, user.id)
+  const matched = verifyOtpHash(otp_code, user.otp_code_hash, user.id, 'email_verify')
 
   if (!matched) {
     await db.incrementOtpAttempts(user.id, user.role)
@@ -457,7 +476,7 @@ router.post('/auth/verify-otp', validateBody(verifyOtpSchema), asyncHandler(asyn
       email_confirm: true
     })
     if (confirmErr) {
-      throw new AppError(confirmErr.message || 'Gagal mengonfirmasi user di Supabase Auth.', 500, 'SUPABASE_CONFIRM_FAILED')
+      throw new AppError('Gagal mengonfirmasi verifikasi akun.', 500, 'SUPABASE_CONFIRM_FAILED')
     }
   }
 
@@ -498,13 +517,13 @@ router.post('/auth/resend-otp', validateBody(resendOtpSchema), asyncHandler(asyn
     throw new AppError('Email akun ini sudah terverifikasi.', 400, 'ALREADY_VERIFIED')
   }
 
-  checkAndMarkOtpCooldown(`resend:${user.id}`)
+  checkAndMarkOtpCooldown(`resend:${user.id}`, user.otp_expires_at)
   const otpCode = generateOtpCode()
   const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS)
   await db.setUserOtp(
     user.id,
     {
-      otpCodeHash: hashOtpCode(otpCode, user.id),
+      otpCodeHash: hashOtpCode(otpCode, user.id, 'email_verify'),
       otpExpiresAt
     },
     user.role
@@ -565,7 +584,7 @@ router.post('/auth/change-unverified-email', validateBody(changeUnverifiedEmailS
       email_confirm: false
     })
     if (updateErr) {
-      throw new AppError(updateErr.message || 'Gagal memperbarui email di Supabase Auth.', 400, 'EMAIL_UPDATE_FAILED')
+      throw new AppError('Gagal memperbarui alamat email akun.', 400, 'EMAIL_UPDATE_FAILED')
     }
   }
 
@@ -576,7 +595,7 @@ router.post('/auth/change-unverified-email', validateBody(changeUnverifiedEmailS
     user.email,
     trimmedNew,
     {
-      otpCodeHash: hashOtpCode(otpCode, user.id),
+      otpCodeHash: hashOtpCode(otpCode, user.id, 'email_verify'),
       otpExpiresAt
     },
     user.role
@@ -621,12 +640,13 @@ router.post('/auth/forgot-password', validateBody(forgotPasswordSchema), asyncHa
     )
   }
 
+  checkAndMarkOtpCooldown(`forgot:${user.id}`, user.otp_expires_at)
   const otpCode = generateOtpCode()
   const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS)
   await db.setUserOtp(
     user.id,
     {
-      otpCodeHash: hashOtpCode(otpCode, user.id),
+      otpCodeHash: hashOtpCode(otpCode, user.id, 'password_reset'),
       otpExpiresAt
     },
     user.role
@@ -665,7 +685,7 @@ router.post('/auth/reset-password', validateBody(resetPasswordSchema), asyncHand
     throw new AppError('Terlalu banyak percobaan OTP gagal. Minta kode OTP baru.', 429, 'OTP_MAX_ATTEMPTS')
   }
 
-  if (!verifyOtpHash(otp_code, user.otp_code_hash, user.id)) {
+  if (!verifyOtpHash(otp_code, user.otp_code_hash, user.id, 'password_reset')) {
     await db.incrementOtpAttempts(user.id, user.role)
     throw new AppError('Kode OTP reset tidak sesuai.', 400, 'INVALID_OTP')
   }
@@ -793,7 +813,7 @@ router.get('/auth/google/callback', (req, res, next) => {
 
     const signedToken = signOAuthToken(user)
     return res.redirect(
-      `${origin}/auth/callback?token=${encodeURIComponent(signedToken)}&next=${encodeURIComponent(nextPath)}`
+      `${origin}/auth/callback?next=${encodeURIComponent(nextPath)}#token=${encodeURIComponent(signedToken)}`
     )
   })(req, res, next)
 })
@@ -810,6 +830,24 @@ router.post('/auth/accept-invite', validateBody(acceptInviteSchema), asyncHandle
     throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
   }
   const displayName = full_name?.trim() || invite.name || invite.email.split('@')[0]
+
+  const existing = await db.findUserByEmail(invite.email, 'organizer')
+  if (existing) {
+    if (!existing.password_hash) {
+      throw new AppError(
+        'Akun dengan email ini terdaftar via Google OAuth. Silakan login melalui Google terlebih dahulu.',
+        409,
+        'OAUTH_ACCOUNT_USE_GOOGLE'
+      )
+    }
+    if (!verifyPassword(password, existing.password_hash)) {
+      throw new AppError(
+        'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
+        401,
+        'INVALID_CREDENTIALS'
+      )
+    }
+  }
 
   let userPayload = null
   let accessToken = null
@@ -865,25 +903,8 @@ router.post('/auth/accept-invite', validateBody(acceptInviteSchema), asyncHandle
     }
   }
 
-  const existing = await db.findUserByEmail(invite.email, 'organizer')
-  if (existing) {
-    if (!existing.password_hash) {
-      throw new AppError(
-        'Akun dengan email ini terdaftar via Google OAuth. Silakan login melalui Google terlebih dahulu.',
-        409,
-        'OAUTH_ACCOUNT_USE_GOOGLE'
-      )
-    }
-    if (!verifyPassword(password, existing.password_hash)) {
-      throw new AppError(
-        'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
-        401,
-        'INVALID_CREDENTIALS'
-      )
-    }
-  }
   userPayload = await db.upsertUser({
-    id: userPayload?.id || existing?.id || `usr-team-${Date.now()}`,
+    id: userPayload?.id || existing?.id || `usr-team-${crypto.randomUUID()}`,
     full_name: displayName,
     email: invite.email,
     password_hash: existing?.password_hash || hashPassword(password),

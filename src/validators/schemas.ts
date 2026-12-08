@@ -176,7 +176,7 @@ export const taskCommentSchema = z.object({
 })
 
 export const taskUpdateSchema = taskSchema.partial().extend({
-  shift_days: z.coerce.number().int().optional()
+  shift_days: z.coerce.number().int().min(-3650).max(3650).optional()
 })
 
 export const teamMemberSchema = z.object({
@@ -184,14 +184,28 @@ export const teamMemberSchema = z.object({
   email: z.string().email(),
   role: z.enum(['Owner', 'Admin', 'Manager', 'Staff', 'Viewer']).default('Staff'),
   department: z.string().default('Ticketing & Gate'),
-  permissions: z.array(z.string()).optional()
+  permissions: z
+    .array(
+      z.enum([
+        'View Event',
+        'Edit Event',
+        'Manage Timeline',
+        'Manage Team',
+        'Manage Tickets',
+        'View Participants',
+        'Manage Check-in',
+        'View Finance',
+        'View Reports'
+      ])
+    )
+    .optional()
 })
 
 export const ticketTypeSchema = z.object({
   name: z.string().min(2),
   description: z.string().optional(),
   category: z.string().optional(),
-  price: z.coerce.number().min(0).default(0),
+  price: z.coerce.number().finite().min(0).max(100000000).default(0),
   currency: z.string().default('IDR'),
   quantity: z.coerce.number().int().min(1),
   sale_start_at: z.string().optional(),
@@ -262,7 +276,8 @@ export const orderCreateSchema = z
 export const checkinSchema = z.object({
   code: z.string().min(3),
   station: z.string().default('Gate A - Main Lobby'),
-  event_id: z.string().optional()
+  event_id: z.string().optional(),
+  mode: z.enum(['qr', 'manual']).optional().default('qr')
 })
 
 export const qrDownloadQuerySchema = z.object({
@@ -294,7 +309,7 @@ export const participantUpdateSchema = z.object({
 export const financeRecordSchema = z.object({
   category: z.string().min(1),
   description: z.string().min(2),
-  amount: z.coerce.number().min(0),
+  amount: z.coerce.number().finite().min(0).max(100000000000),
   date: z.string().optional()
 })
 
@@ -637,7 +652,7 @@ export const adminPlanCreateSchema = z.object({
   name: z.string().trim().min(2, 'Nama paket minimal 2 karakter.').max(120),
   tagline: z.string().trim().max(200).nullish(),
   description: z.string().trim().max(1000).nullish(),
-  price_idr: z.coerce.number().min(0, 'Harga tidak boleh negatif.'),
+  price_idr: z.coerce.number().finite().min(0, 'Harga tidak boleh negatif.').max(100000000),
   max_active_events: z.coerce.number().int().min(1).optional().default(1),
   max_participants: z.coerce.number().int().min(1).optional().default(100),
   max_team_members: z.coerce.number().int().min(1).optional().default(3),
@@ -652,7 +667,7 @@ export const adminBillingCreateSchema = z.object({
   organizer_id: z.string().trim().nullish(),
   plan_code: z.string().trim().max(64).optional().default('monthly_50k'),
   plan_name: z.string().trim().max(120).optional().default('TERRA Studio Subscribe'),
-  final_amount_idr: z.coerce.number().min(0, 'Nominal tidak boleh negatif.'),
+  final_amount_idr: z.coerce.number().finite().min(0, 'Nominal tidak boleh negatif.').max(100000000),
   status: z.enum(['Pending', 'Waiting Verification', 'Paid', 'Rejected']).default('Paid'),
   admin_notes: z.string().trim().max(1000).nullish()
 })
@@ -699,4 +714,27 @@ export const adminSystemLogCreateSchema = z.object({
   user_name: z.string().trim().max(120).nullish(),
   user_role: z.string().trim().max(32).optional().default('customer'),
   admin_notes: z.string().trim().max(2000).nullish()
+})
+
+export const eventsListQuerySchema = z.object({
+  organization_id: z.string().trim().max(120).optional(),
+  status: z.string().trim().max(64).optional()
+})
+
+export const marketplaceEventsQuerySchema = z.object({
+  q: z.string().trim().max(100).optional(),
+  category: z.string().trim().max(100).optional(),
+  format: z.string().trim().max(32).optional(),
+  price_type: z.enum(['free', 'paid', '']).optional(),
+  location: z.string().trim().max(100).optional(),
+  organizer: z.string().trim().max(120).optional(),
+  date_from: z.string().trim().max(32).optional(),
+  date_to: z.string().trim().max(32).optional(),
+  sort: z.enum(['upcoming', 'popular', 'most_registered', 'newest', 'relevance']).optional(),
+  page: z.coerce.number().int().min(1).max(1000).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional()
+})
+
+export const marketplaceSearchQuerySchema = z.object({
+  q: z.string().trim().max(100).optional().default('')
 })

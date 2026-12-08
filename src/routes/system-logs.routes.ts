@@ -13,11 +13,11 @@ router.post(
     const actor = extractRequestActor(req)
     const body = req.validatedBody
 
+    const allowedSeverity = body.severity === 'warning' ? 'warning' : 'error'
     const saved = await recordSystemErrorLog({
-      ticket_code: body.ticket_code,
       request_id: res.locals?.requestId || null,
       source: 'frontend',
-      severity: body.severity || 'error',
+      severity: allowedSeverity,
       http_method: body.http_method || 'CLIENT',
       path: body.path,
       status_code: body.status_code ?? null,

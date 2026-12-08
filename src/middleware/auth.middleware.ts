@@ -35,9 +35,11 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
         throw new AppError('Sesi Google OAuth tidak valid atau kedaluwarsa.', 401, 'INVALID_TOKEN')
       }
       const stored = await db.findUserByIdOrEmail(oauthUser.id, oauthUser.email, oauthUser.role)
-      const resolvedUser = (stored || oauthUser) as AuthUser
-      assertNotSuspended(resolvedUser)
-      req.user = resolvedUser
+      if (!stored) {
+        throw new AppError('Akun tidak ditemukan atau sesi telah dicabut.', 401, 'INVALID_TOKEN')
+      }
+      assertNotSuspended(stored as AuthUser)
+      req.user = stored as AuthUser
       return next()
     }
 

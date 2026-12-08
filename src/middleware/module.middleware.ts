@@ -9,7 +9,7 @@ export function requireEventModule(
 ): RequestHandler {
   return async (req: Request, _res: Response, next: NextFunction) => {
     try {
-      let eventId = req.params.id || req.params.eventId || req.body?.event_id
+      let eventId = req.resolvedEventId || req.params.eventId || req.params.id || req.body?.event_id
       if (!eventId && typeof resolveEventId === 'function') {
         eventId = resolveEventId(req) || undefined
       }

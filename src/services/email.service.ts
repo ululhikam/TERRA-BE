@@ -1,5 +1,6 @@
+import crypto from 'node:crypto'
 import { Resend } from 'resend'
-import nodemailer from 'nodemailer'
+import nodemailer, { type Transporter } from 'nodemailer'
 import { env } from '../config/env.js'
 import { store } from '../repositories/store.js'
 import { logger } from '../utils/logger.js'
@@ -23,6 +24,24 @@ const isResendConfigured = Boolean(
 const isSmtpConfigured = Boolean(env.smtpHost && env.smtpUser && env.smtpPass)
 
 const resend = isResendConfigured ? new Resend(env.resendApiKey) : null
+
+let cachedSmtpTransporter: Transporter | null = null
+let cachedSmtpKey = ''
+
+function getSmtpTransporter() {
+  const key = `${env.smtpHost}:${env.smtpPort}:${env.smtpSecure}:${env.smtpUser}`
+  if (!cachedSmtpTransporter || cachedSmtpKey !== key) {
+    cachedSmtpTransporter = nodemailer.createTransport({
+      pool: true,
+      host: env.smtpHost,
+      port: env.smtpPort,
+      secure: env.smtpSecure,
+      auth: { user: env.smtpUser, pass: env.smtpPass }
+    })
+    cachedSmtpKey = key
+  }
+  return cachedSmtpTransporter
+}
 
 function escapeHtml(value = '') {
   return String(value)
@@ -115,12 +134,7 @@ export async function sendEmail({ to, subject, html, attachments = [] }) {
 
   if (isSmtpConfigured) {
     try {
-      const transporter = nodemailer.createTransport({
-        host: env.smtpHost,
-        port: env.smtpPort,
-        secure: env.smtpSecure,
-        auth: { user: env.smtpUser, pass: env.smtpPass }
-      })
+      const transporter = getSmtpTransporter()
 
       const info = await transporter.sendMail({
         from: env.smtpFrom,
@@ -267,7 +281,7 @@ export function buildTicketQrEmailHtml({
 
               <div style="display: inline-block; padding: 12px; border: 2px solid #000000; border-radius: 16px; background: #f8fafc; margin-bottom: 14px;">
                 <img
-                  src="${imgSrc}"
+                  src="${escapeHtml(imgSrc)}"
                   alt="QR Code ${escapeHtml(ticket.ticket_code)}"
                   width="220"
                   height="220"
@@ -283,7 +297,7 @@ export function buildTicketQrEmailHtml({
 
               <div style="margin-bottom: 10px;">
                 <a
-                  href="${ticketPdfUrl}"
+                  href="${escapeHtml(ticketPdfUrl)}"
                   style="display: inline-block; padding: 10px 20px; border: 1.5px solid #000000; border-radius: 9999px; background: #72a5e4; color: #000000; font-size: 12px; font-weight: 800; text-decoration: none;"
                 >
                   Download PDF E-Ticket
@@ -291,7 +305,7 @@ export function buildTicketQrEmailHtml({
               </div>
               <div>
                 <a
-                  href="${ticketImgUrl}"
+                  href="${escapeHtml(ticketImgUrl)}"
                   style="font-size: 11px; font-weight: 700; color: #0f172a; text-decoration: underline;"
                 >
                   Buka Gambar QR (PNG)
@@ -323,7 +337,7 @@ export function buildTicketQrEmailHtml({
                 <td width="56" style="vertical-align: top; padding-right: 12px;">
                   ${
                     eventLogoSrc
-                      ? `<img src="${eventLogoSrc}" alt="${escapeHtml(branding.orgName)}" width="48" height="48" style="display: block; border-radius: 12px; border: 1.5px solid #000000; background: #ffffff;" />`
+                      ? `<img src="${escapeHtml(eventLogoSrc)}" alt="${escapeHtml(branding.orgName)}" width="48" height="48" style="display: block; border-radius: 12px; border: 1.5px solid #000000; background: #ffffff;" />`
                       : `<div style="width: 48px; height: 48px; border-radius: 12px; border: 1.5px solid #000000; background: #ffffff; color: #000000; font-size: 16px; font-weight: 900; line-height: 48px; text-align: center;">${escapeHtml(branding.initials)}</div>`
                   }
                 </td>
@@ -371,7 +385,7 @@ export function buildTicketQrEmailHtml({
               ${
                 orderPdfUrl
                   ? `<a
-                href="${orderPdfUrl}"
+                href="${escapeHtml(orderPdfUrl)}"
                 style="display: inline-block; padding: 12px 26px; border: 1.5px solid #000000; border-radius: 9999px; background: #000000; color: #ffffff; font-size: 13px; font-weight: 800; text-decoration: none;"
               >
                 Download Semua E-Ticket (PDF)
@@ -484,9 +498,9 @@ export async function sendTicketOrderEmail({
     useCidImages: false
   })
 
-  const emailId = `eml-${Date.now()}`
+  const emailId = `eml-${crypto.randomUUID()}`
   const previewToken = createEmailPreviewToken(emailId)
-  const subject = `[TERRA] E-Ticket QR: ${eventTitle || branding.title} (${orderNumber})`
+  const subject = `[TERRA] E-Ticket QR: ${stripSubjectControlChars(eventTitle || branding.title)} (${stripSubjectControlChars(orderNumber)})`
   const previewUrl = `${env.appBaseUrl}/api/v1/emails/${emailId}/preview?token=${previewToken}`
   const pdfFilename = `tiket-qr-${orderNumber}.pdf`
   const canSendCidInline = isResendConfigured || isSmtpConfigured
@@ -564,7 +578,7 @@ export async function sendTicketOrderEmail({
   })
 
   return {
-    sent: Boolean(delivery.sent || mode === 'local-outbox'),
+    sent: Boolean(delivery.sent || (env.nodeEnv === 'test' && mode === 'local-outbox')),
     delivered_by_provider: Boolean(delivery.sent),
     id: emailId,
     provider_id: delivery.id || null,

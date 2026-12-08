@@ -1,11 +1,13 @@
 import { Router } from 'express'
 import { optionalAuth, requireAuth } from '../middleware/auth.middleware.js'
-import { validateBody } from '../middleware/validate.middleware.js'
+import { validateBody, validateQuery } from '../middleware/validate.middleware.js'
 import {
   reportCreateSchema,
   companionPostCreateSchema,
   companionPostUpdateSchema,
-  companionReplyCreateSchema
+  companionReplyCreateSchema,
+  marketplaceEventsQuerySchema,
+  marketplaceSearchQuerySchema
 } from '../validators/schemas.js'
 import * as db from '../repositories/db.js'
 import { sendSuccess, asyncHandler } from '../utils/response.js'
@@ -16,9 +18,9 @@ function setEdgeCache(res: any, sMaxAge: number, swr: number) {
   res.setHeader('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}, stale-while-revalidate=${swr}`)
 }
 
-router.get('/marketplace/events', asyncHandler(async (req, res) => {
+router.get('/marketplace/events', validateQuery(marketplaceEventsQuerySchema), asyncHandler(async (req, res) => {
   setEdgeCache(res, 30, 120)
-  const { items, meta } = await db.listMarketplaceEvents(req.query)
+  const { items, meta } = await db.listMarketplaceEvents(req.validatedQuery)
   return sendSuccess(res, items, 'Daftar event marketplace.', 200, meta)
 }))
 
@@ -27,8 +29,8 @@ router.get('/marketplace/featured', asyncHandler(async (_req, res) => {
   return sendSuccess(res, await db.listFeaturedMarketplaceEvents())
 }))
 
-router.get('/marketplace/search', asyncHandler(async (req, res) => {
-  return sendSuccess(res, await db.searchMarketplaceEvents(req.query.q))
+router.get('/marketplace/search', validateQuery(marketplaceSearchQuerySchema), asyncHandler(async (req, res) => {
+  return sendSuccess(res, await db.searchMarketplaceEvents(req.validatedQuery.q))
 }))
 
 router.get('/marketplace/categories', asyncHandler(async (_req, res) => {

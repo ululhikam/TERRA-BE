@@ -2,6 +2,7 @@ import { Router } from 'express'
 import sharp from 'sharp'
 import { CANONICAL_SITE_URL } from '../config/env.js'
 import * as db from '../repositories/db.js'
+import { isSafePublicImageUrl, assertResolvedPublicHost } from '../utils/qrcode.js'
 import { asyncHandler } from '../utils/response.js'
 
 const router = Router()
@@ -380,21 +381,41 @@ router.get(
       if (!sourceUrl || sourceUrl === DEFAULT_OG_IMAGE) {
         return res.redirect(302, DEFAULT_OG_IMAGE)
       }
-
-      const imgRes = await fetch(sourceUrl, { signal: AbortSignal.timeout(8000) })
-      if (!imgRes.ok) {
-        return res.redirect(302, sourceUrl)
+      if (!isSafePublicImageUrl(sourceUrl) || !(await assertResolvedPublicHost(sourceUrl))) {
+        return res.redirect(302, DEFAULT_OG_IMAGE)
       }
 
-      const rawBuffer = Buffer.from(await imgRes.arrayBuffer())
-      let jpegBuffer = await sharp(rawBuffer)
+      const imgRes = await fetch(sourceUrl, {
+        signal: AbortSignal.timeout(8000),
+        redirect: 'manual',
+        headers: { Accept: 'image/*' }
+      })
+      if (!imgRes.ok) {
+        return res.redirect(302, DEFAULT_OG_IMAGE)
+      }
+
+      const contentType = String(imgRes.headers.get('content-type') || '').toLowerCase()
+      if (contentType && !contentType.startsWith('image/')) {
+        return res.redirect(302, DEFAULT_OG_IMAGE)
+      }
+      const contentLength = Number(imgRes.headers.get('content-length') || 0)
+      if (contentLength > 5 * 1024 * 1024) {
+        return res.redirect(302, DEFAULT_OG_IMAGE)
+      }
+
+      const arrayBuf = await imgRes.arrayBuffer()
+      if (!arrayBuf || arrayBuf.byteLength === 0 || arrayBuf.byteLength > 5 * 1024 * 1024) {
+        return res.redirect(302, DEFAULT_OG_IMAGE)
+      }
+      const rawBuffer = Buffer.from(arrayBuf)
+      let jpegBuffer = await sharp(rawBuffer, { limitInputPixels: 40_000_000 })
         .rotate()
         .resize({ width: 1000, height: 1000, fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 80, progressive: true })
         .toBuffer()
 
       if (jpegBuffer.byteLength > 250 * 1024) {
-        jpegBuffer = await sharp(rawBuffer)
+        jpegBuffer = await sharp(rawBuffer, { limitInputPixels: 40_000_000 })
           .rotate()
           .resize({ width: 720, height: 720, fit: 'inside', withoutEnlargement: true })
           .jpeg({ quality: 72, progressive: true })

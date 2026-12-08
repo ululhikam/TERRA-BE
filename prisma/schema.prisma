@@ -129,7 +129,7 @@ model OrganizationMember {
   status          String   @default("active")
   joined_at       DateTime @default(now())
 
-  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Restrict)
   organizer    Organizer?   @relation(fields: [user_id], references: [id], onDelete: SetNull)
 
   @@unique([organization_id, email])
@@ -284,7 +284,7 @@ model EventSchedule {
   sort_order  Int      @default(0)
   created_at  DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("event_schedules")
@@ -375,8 +375,8 @@ model Order {
   platform_fee         Float    @default(0)
   total                Float    @default(0)
   currency             String   @default("IDR")
-  order_status         String    @default("Confirmed")
-  payment_status       String    @default("Paid")
+  order_status         String    @default("Pending")
+  payment_status       String    @default("Pending")
   payment_method       String    @default("midtrans_snap")
   payment_provider     String?
   payment_token        String?
@@ -392,7 +392,7 @@ model Order {
   created_at           DateTime  @default(now())
   updated_at           DateTime  @updatedAt
 
-  event        Event         @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event        Event         @relation(fields: [event_id], references: [id], onDelete: Restrict)
   customer     Customer?     @relation(fields: [customer_id], references: [id], onDelete: SetNull)
   items        OrderItem[]
   participants Participant[]
@@ -401,6 +401,8 @@ model Order {
   @@index([event_id])
   @@index([customer_id])
   @@index([payment_reference])
+  @@index([order_status, payment_status])
+  @@index([payment_expires_at])
   @@map("orders")
 }
 
@@ -415,6 +417,8 @@ model OrderItem {
   order      Order      @relation(fields: [order_id], references: [id], onDelete: Cascade)
   ticketType TicketType @relation(fields: [ticket_type_id], references: [id], onDelete: Restrict)
 
+  @@index([order_id])
+  @@index([ticket_type_id])
   @@map("order_items")
 }
 
@@ -440,6 +444,9 @@ model Participant {
   tickets  Ticket[]
 
   @@index([event_id])
+  @@index([order_id])
+  @@index([user_id])
+  @@index([ticket_code])
   @@map("participants")
 }
 
@@ -462,13 +469,16 @@ model Ticket {
   issued_at        DateTime @default(now())
   used_at          String?
 
-  event      Event       @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event      Event       @relation(fields: [event_id], references: [id], onDelete: Restrict)
   order      Order?      @relation(fields: [order_id], references: [id], onDelete: SetNull)
   attendee   Participant @relation(fields: [attendee_id], references: [id], onDelete: Cascade)
   ticketType TicketType? @relation(fields: [ticket_type_id], references: [id], onDelete: SetNull)
   checkinLog CheckinLog?
 
   @@index([event_id])
+  @@index([order_id])
+  @@index([attendee_id])
+  @@index([ticket_type_id])
   @@map("tickets")
 }
 
@@ -483,7 +493,7 @@ model CheckinLog {
   checked_in_by    String?
   checked_in_at    String
 
-  event  Event  @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event  Event  @relation(fields: [event_id], references: [id], onDelete: Restrict)
   ticket Ticket @relation(fields: [ticket_id], references: [id], onDelete: Cascade)
 
   @@index([event_id])
@@ -497,7 +507,7 @@ model EventBudget {
   currency   String   @default("IDR")
   updated_at DateTime @updatedAt
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@map("event_budgets")
 }
@@ -513,7 +523,7 @@ model FinanceIncome {
   created_by  String?
   created_at  DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("finance_incomes")
@@ -531,7 +541,7 @@ model FinanceExpense {
   created_by  String?
   created_at  DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("finance_expenses")
@@ -552,7 +562,7 @@ model Vendor {
   status       String   @default("Pending")
   created_at   DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("vendors")
@@ -572,7 +582,7 @@ model Sponsor {
   status          String   @default("Pending")
   created_at      DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("sponsors")
@@ -591,7 +601,7 @@ model EventDocument {
   visibility  String   @default("internal")
   created_at  DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("event_documents")
@@ -607,7 +617,7 @@ model EventSurvey {
   responses   Json     @default("[]")
   created_at  DateTime @default(now())
 
-  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [event_id], references: [id], onDelete: Restrict)
 
   @@index([event_id])
   @@map("event_surveys")
@@ -623,7 +633,7 @@ model OrganizerVerification {
   reviewed_by         String?
   reviewed_at         String?
 
-  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Restrict)
   reviewer     Admin?       @relation(fields: [reviewed_by], references: [id], onDelete: SetNull)
 
   @@index([organization_id])
@@ -815,7 +825,7 @@ model EventSubscription {
   updated_at         DateTime  @updatedAt
 
   event        Event        @relation(fields: [event_id], references: [id], onDelete: Cascade)
-  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Restrict)
 
   @@index([organization_id])
   @@index([plan_code])
@@ -833,9 +843,10 @@ model OrganizationBundleCredit {
   transaction_id    String?
   created_at        DateTime @default(now())
 
-  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Restrict)
 
   @@index([organization_id])
+  @@index([transaction_id])
   @@map("organization_bundle_credits")
 }
 
@@ -873,7 +884,7 @@ model BillingTransaction {
   created_at           DateTime  @default(now())
   updated_at           DateTime  @updatedAt
 
-  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organization_id], references: [id], onDelete: Restrict)
   event        Event?       @relation(fields: [event_id], references: [id], onDelete: SetNull)
 
   @@index([organization_id])

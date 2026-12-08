@@ -69,11 +69,10 @@ export const env: EnvConfig = {
   googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
   googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
   googleCallbackUrl: (
-    process.env.GOOGLE_CALLBACK_URL || 'http://localhost:3000/api/v1/auth/google/callback'
+    process.env.GOOGLE_CALLBACK_URL || `${resolveAppBaseUrl()}/api/v1/auth/google/callback`
   ).trim(),
   oauthJwtSecret: (
     process.env.OAUTH_JWT_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
     'terra-local-oauth-secret'
   ).trim(),
   adminWhatsappNumber: (process.env.ADMIN_WHATSAPP_NUMBER || '6287897192601').replace(/[^0-9]/g, ''),
@@ -82,4 +81,25 @@ export const env: EnvConfig = {
   midtransClientKey: (process.env.MIDTRANS_CLIENT_KEY || '').trim(),
   midtransMerchantId: (process.env.MIDTRANS_MERCHANT_ID || '').trim(),
   midtransIsProduction: process.env.MIDTRANS_IS_PRODUCTION === 'true'
+}
+
+const isProductionRuntime =
+  (process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)) &&
+  process.env.NODE_ENV !== 'test'
+
+if (isProductionRuntime) {
+  if (
+    !env.qrSigningSecret ||
+    env.qrSigningSecret.length < 32 ||
+    env.qrSigningSecret === 'terra-dev-qr-signing-secret-2026'
+  ) {
+    throw new Error('[SECURITY] QR_SIGNING_SECRET must be configured with at least 32 characters in production.')
+  }
+  if (
+    !env.oauthJwtSecret ||
+    env.oauthJwtSecret.length < 32 ||
+    env.oauthJwtSecret === 'terra-local-oauth-secret'
+  ) {
+    throw new Error('[SECURITY] OAUTH_JWT_SECRET must be configured with at least 32 characters in production.')
+  }
 }

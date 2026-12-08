@@ -101,7 +101,7 @@ export function isSafePublicImageUrl(rawUrl) {
   }
 }
 
-async function assertResolvedPublicHost(urlStr: string): Promise<boolean> {
+export async function assertResolvedPublicHost(urlStr: string): Promise<boolean> {
   try {
     const u = new URL(urlStr)
     const host = u.hostname.replace(/^\[|\]$/g, '')

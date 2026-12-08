@@ -17,10 +17,10 @@ import {
   qrDownloadQuerySchema
 } from '../validators/schemas.js'
 import * as db from '../repositories/db.js'
+import * as paymentAttemptsDb from '../repositories/payment-attempts.db.js'
 import * as ticketingService from '../services/ticketing.service.js'
 import { cancelMidtransTransaction } from '../services/payment.service.js'
 import { getEmailPreviewById, getEmailPreviewByOrderId } from '../services/email.service.js'
-import { uploadBufferToStorage, uploadSingleFile } from '../services/storage.service.js'
 import { verifyEmailPreviewToken } from '../utils/qrcode.js'
 import { sendSuccess, AppError, asyncHandler } from '../utils/response.js'
 
@@ -29,19 +29,17 @@ const router = Router()
 router.use('/ticket-types', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription)
 
 // Ticket Types Management
-router.get('/events/:id/ticket-types', requireAuth, requireOrganizerOrAdmin, requireEventModule('ticketing'), requireEventPermission('View Event'), asyncHandler(async (req, res) => {
+router.get('/events/:id/ticket-types', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('View Event'), requireEventModule('ticketing'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listTicketTypes(req.params.id))
 }))
 
-router.post('/events/:id/ticket-types', requireAuth, requireOrganizerOrAdmin, requireEventModule('ticketing'), requireEventPermission('Manage Tickets'), validateBody(ticketTypeSchema), asyncHandler(async (req, res) => {
+router.post('/events/:id/ticket-types', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Tickets'), requireEventModule('ticketing'), validateBody(ticketTypeSchema), asyncHandler(async (req, res) => {
   const item = await db.createTicketType(req.params.id, req.validatedBody)
   return sendSuccess(res, item, 'Jenis tiket dibuat.', 201)
 }))
 
 router.patch(
   '/ticket-types/:id',
-  requireAuth,
-  requireOrganizerOrAdmin,
   requireResourceEventAccess({
     resolveEventId: db.findTicketTypeEventId,
     moduleKey: 'ticketing',
@@ -56,8 +54,6 @@ router.patch(
 
 router.delete(
   '/ticket-types/:id',
-  requireAuth,
-  requireOrganizerOrAdmin,
   requireResourceEventAccess({
     resolveEventId: db.findTicketTypeEventId,
     moduleKey: 'ticketing',
@@ -69,13 +65,16 @@ router.delete(
 )
 
 // Orders
-router.get('/events/:id/orders', requireAuth, requireOrganizerOrAdmin, requireEventModule('ticketing'), requireEventPermission('Manage Tickets'), asyncHandler(async (req, res) => {
+router.get('/events/:id/orders', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Tickets'), requireEventModule('ticketing'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listOrdersByEvent(req.params.id))
 }))
 
-router.post('/events/:id/orders/:orderId/verify-payment', requireAuth, requireOrganizerOrAdmin, requireEventModule('ticketing'), requireEventPermission('Manage Tickets'), asyncHandler(async (req, res) => {
-  const result = await ticketingService.verifyOrderAndSendEmail(req.params.id, req.params.orderId, req.user)
-  return sendSuccess(res, result, 'Pembayaran order diverifikasi dan e-tiket QR diaktifkan.')
+router.post('/events/:id/orders/:orderId/verify-payment', requireAuth, requireOrganizerOrAdmin, requireEventModule('ticketing'), requireEventPermission('Manage Tickets'), asyncHandler(async (_req, _res) => {
+  throw new AppError(
+    'Verifikasi pembayaran manual dinonaktifkan. Seluruh pembayaran tiket berbayar diproses otomatis melalui Midtrans.',
+    410,
+    'MANUAL_PAYMENT_DISABLED'
+  )
 }))
 
 router.get('/orders/my', requireAuth, asyncHandler(async (req, res) => {
@@ -101,33 +100,12 @@ router.post('/orders', requireAuth, validateBody(orderCreateSchema), asyncHandle
 router.post(
   '/orders/:id/payment-proof',
   requireAuth,
-  uploadSingleFile.single('file'),
-  asyncHandler(async (req, res) => {
-    const existing = await ticketingService.assertOrderAccessById(req.params.id, req.user)
-    let proofUrl = req.body?.payment_proof_url || ''
-    if (req.file) {
-      const uploaded = await uploadBufferToStorage({
-        buffer: req.file.buffer,
-        originalName: req.file.originalname,
-        mimeType: req.file.mimetype,
-        folder: `orders/${existing.id}/proofs`,
-        bucketType: 'documents',
-        ownerId: req.user.id
-      })
-      proofUrl = uploaded.path
-    }
-    if (!proofUrl) {
-      throw new AppError('Unggah gambar/dokumen bukti pembayaran terlebih dahulu.', 400, 'PROOF_REQUIRED')
-    }
-    const updated = await db.submitOrderPaymentProof(
-      existing.id,
-      { ...req.user, id: existing.customer_id || req.user.id },
-      {
-        payment_proof_url: proofUrl,
-        payment_notes: req.body?.payment_notes || ''
-      }
+  asyncHandler(async (_req, _res) => {
+    throw new AppError(
+      'Unggah bukti transfer manual dinonaktifkan. Silakan selesaikan pembayaran tiket melalui Midtrans.',
+      410,
+      'MANUAL_PAYMENT_DISABLED'
     )
-    return sendSuccess(res, updated, 'Bukti pembayaran berhasil dikirim ke penyelenggara.')
   })
 )
 
@@ -139,36 +117,48 @@ router.post('/orders/:id/cancel', requireAuth, asyncHandler(async (req, res) => 
       : await getUserEventPermissions(req.user, existing.event_id)
   const isAdminOrAuthorized = req.user.role === 'admin' || perms.includes('Manage Tickets')
 
-  if (!isAdminOrAuthorized && ['Paid', 'Verified'].includes(existing.payment_status)) {
+  if (['Paid', 'Verified'].includes(existing.payment_status)) {
     throw new AppError(
-      'Order yang sudah dibayar tidak dapat dibatalkan sendiri. Hubungi penyelenggara.',
+      'Order yang sudah dibayar tidak dapat dibatalkan atau di-refund.',
       409,
-      'ORDER_ALREADY_PAID'
+      'ORDER_NON_REFUNDABLE'
     )
   }
 
-  if (existing.payment_provider === 'midtrans' && existing.payment_status === 'Pending') {
-    const midtransId = existing.payment_metadata?.midtrans_order_id || existing.order_number
-    if (midtransId) {
-      const cancelRes: any = await cancelMidtransTransaction(midtransId)
-      if (cancelRes?.unreachable) {
-        throw new AppError(
-          'Gagal membatalkan sesi pembayaran di Midtrans. Coba beberapa saat lagi.',
-          502,
-          'PAYMENT_GATEWAY_UNREACHABLE'
-        )
-      }
-      if (!cancelRes?.skipped && !cancelRes?.cancelled && !cancelRes?.not_found_or_closed) {
-        throw new AppError(
-          'Pembayaran sedang diproses di Midtrans dan tidak dapat dibatalkan.',
-          409,
-          'PAYMENT_CANCEL_CONFLICT'
-        )
-      }
+  const currentAttempt = await paymentAttemptsDb.getCurrentPaymentAttempt('order', existing.id).catch(() => null)
+  const midtransId =
+    currentAttempt?.gateway_order_id ||
+    existing.payment_metadata?.midtrans_order_id ||
+    existing.order_number
+
+  if (existing.payment_provider === 'midtrans' && existing.payment_status === 'Pending' && midtransId) {
+    const cancelRes: any = await cancelMidtransTransaction(midtransId)
+    if (cancelRes?.unreachable) {
+      throw new AppError(
+        'Gagal membatalkan sesi pembayaran di Midtrans. Coba beberapa saat lagi.',
+        502,
+        'PAYMENT_GATEWAY_UNREACHABLE'
+      )
+    }
+    if (!cancelRes?.skipped && !cancelRes?.cancelled && !cancelRes?.not_found_or_closed) {
+      throw new AppError(
+        'Pembayaran sedang diproses di Midtrans dan tidak dapat dibatalkan.',
+        409,
+        'PAYMENT_CANCEL_CONFLICT'
+      )
     }
   }
 
   const order = await db.cancelOrder(existing.id, req.user.id, isAdminOrAuthorized)
+  if (currentAttempt?.gateway_order_id) {
+    await paymentAttemptsDb
+      .updatePaymentAttempt(currentAttempt.gateway_order_id, {
+        status: 'cancelled',
+        is_current: false,
+        raw_status: { cancelled_by: req.user.id, cancelled_at: new Date().toISOString() }
+      })
+      .catch(() => {})
+  }
   return sendSuccess(res, order, 'Pesanan dibatalkan dan kuota tiket dikembalikan.')
 }))
 
@@ -294,12 +284,13 @@ router.post('/tickets/validate', requireAuth, requireOrganizerOrAdmin, requireAc
     req.validatedBody.station,
     req.user.id,
     false,
-    req.validatedBody.event_id || null
+    req.validatedBody.event_id || null,
+    req.validatedBody.mode || 'qr'
   )
   return sendSuccess(res, result, 'Tiket valid dan siap untuk check-in.')
 }))
 
-router.get('/events/:id/check-ins', requireAuth, requireOrganizerOrAdmin, requireEventModule('check_in'), requireEventPermission('Manage Check-in'), asyncHandler(async (req, res) => {
+router.get('/events/:id/check-ins', requireAuth, requireOrganizerOrAdmin, requireActiveSubscription, requireEventPermission('Manage Check-in'), requireEventModule('check_in'), asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.listCheckins(req.params.id))
 }))
 
@@ -310,7 +301,8 @@ router.post('/tickets/check-in', requireAuth, requireOrganizerOrAdmin, requireAc
     req.validatedBody.station,
     req.user.id,
     true,
-    req.validatedBody.event_id || null
+    req.validatedBody.event_id || null,
+    req.validatedBody.mode || 'qr'
   )
   return sendSuccess(res, result, 'Check-in berhasil.')
 }))

@@ -99,44 +99,18 @@ export async function createOrderWithQrAndEmail({ event_id, ticket_type_id, quan
 
   if (payment.required && isMidtransConfigured()) {
     try {
-      const snap = await createMidtransSnapTransaction({
-        midtransOrderId: result.order.order_number,
-        grossAmount: Number(result.order.total),
-        itemDetails: [
-          {
-            id: String(ticket_type_id).slice(0, 50),
-            price: Math.round(Number(result.order.total) / Math.max(1, Number(quantity || 1))),
-            quantity: Math.max(1, Number(quantity || 1)),
-            name: `${evt?.title || 'TERRA Event'} - ${result.participant?.ticket_type || 'Tiket'}`.slice(0, 50)
-          }
-        ],
-        customerDetails: {
-          first_name: attendee?.full_name || user.full_name,
-          email: attendee?.email || user.email,
-          phone: attendee?.phone || user.phone || undefined
-        },
-        finishRedirectUrl: `${env.frontendUrl}/checkout/${encodeURIComponent(evt?.slug || evt?.id || event_id)}?order_ref=${encodeURIComponent(result.order.order_number)}`,
-        expiryMinutes: 1440
+      const { createOrGetOrderSnapSession } = await import('./payment-orchestrator.service.js')
+      const session = await createOrGetOrderSnapSession(result.order.id, user, {
+        forceNew: false
       })
-
-      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
-      await db.updateOrderPaymentSession(result.order.id, {
-        payment_provider: 'midtrans',
-        payment_method: 'midtrans_snap',
-        payment_token: snap.token,
-        payment_redirect_url: snap.redirect_url,
-        payment_expires_at: expiresAt,
-        payment_metadata: { midtrans_order_id: snap.midtrans_order_id }
-      })
-
-      result.order.payment_token = snap.token
-      result.order.payment_redirect_url = snap.redirect_url
+      result.order.payment_token = session.snap_token || null
+      result.order.payment_redirect_url = session.redirect_url || null
       payment = {
         ...payment,
-        snap_token: snap.token,
-        redirect_url: snap.redirect_url,
-        midtrans_order_id: snap.midtrans_order_id,
-        expires_at: expiresAt.toISOString()
+        snap_token: session.snap_token || null,
+        redirect_url: session.redirect_url || null,
+        midtrans_order_id: session.midtrans_order_id || result.order.order_number,
+        expires_at: result.order.payment_expires_at || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
       }
     } catch (snapErr: any) {
       logger.warn('Midtrans checkout Snap init failed', { orderId: result.order?.id, error: snapErr?.message || String(snapErr) })
@@ -365,6 +339,9 @@ export async function buildOrderQrPdfDownload({ orderId, token, user }) {
   const tickets = await db.listTicketsByOrder(order.id)
   if (!tickets.length) {
     throw new AppError('Tiket pada order ini tidak ditemukan.', 404, 'TICKET_NOT_FOUND')
+  }
+  if (order.order_status === 'Cancelled' || tickets.every((t) => String(t.status || '').toLowerCase() === 'cancelled')) {
+    throw new AppError('Order telah dibatalkan sehingga PDF QR tidak lagi berlaku.', 409, 'TICKET_CANCELLED')
   }
   if (order.order_status === 'Pending' || tickets.every((t) => String(t.status || '').toLowerCase() === 'pending')) {
     throw new AppError('Order belum dibayar. Selesaikan pembayaran terlebih dahulu untuk mengunduh PDF QR.', 409, 'TICKET_PAYMENT_PENDING')

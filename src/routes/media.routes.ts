@@ -35,8 +35,24 @@ router.post(
     }
 
     const rawFolder = String(req.body?.folder || req.query?.folder || 'general').trim()
-    if (rawFolder.includes('..') || rawFolder.includes('\\')) {
+    if (rawFolder.includes('..') || rawFolder.includes('\\') || rawFolder.startsWith('/')) {
       throw new AppError('Path folder tidak valid.', 400, 'INVALID_FOLDER')
+    }
+    const ALLOWED_MEDIA_FOLDER_PREFIXES = new Set([
+      'events',
+      'organizations',
+      'profiles',
+      'general',
+      'posters',
+      'banners',
+      'gallery',
+      'speakers',
+      'avatars',
+      'organizers'
+    ])
+    const topPrefix = rawFolder.split('/').filter(Boolean)[0]?.toLowerCase() || 'general'
+    if (req.user?.role !== 'admin' && !ALLOWED_MEDIA_FOLDER_PREFIXES.has(topPrefix)) {
+      throw new AppError('Prefix folder media tidak diizinkan.', 400, 'INVALID_FOLDER')
     }
     const allowedFolder =
       req.user?.role === 'customer' ? `profiles/${req.user.id}` : rawFolder || 'general'
@@ -76,7 +92,8 @@ router.delete(
       }
       const segments = filePath.split('/').filter(Boolean).map((s) => s.toLowerCase())
       const userIdLower = String(req.user?.id || '').toLowerCase()
-      const isOwnerSegment = Boolean(userIdLower) && segments.includes(userIdLower)
+      const ownerSegment = segments.length >= 3 ? segments[segments.length - 2] : ''
+      const isOwnerSegment = Boolean(userIdLower) && ownerSegment === userIdLower
       if (!isOwnerSegment) {
         throw new AppError('Akses ditolak: Anda hanya dapat menghapus file milik Anda sendiri.', 403, 'FORBIDDEN_MEDIA_DELETE')
       }

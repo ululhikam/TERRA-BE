@@ -9,7 +9,13 @@ const server = app.listen(env.port, () => {
 
 async function shutdown(signal: string) {
   logger.info(`Received ${signal}, shutting down gracefully...`)
+  const forceExitTimer = setTimeout(() => {
+    logger.error('Graceful shutdown timed out, forcing exit.')
+    process.exit(1)
+  }, 10_000)
+  forceExitTimer.unref()
   server.close(async () => {
+    clearTimeout(forceExitTimer)
     await disconnectPrisma()
     process.exit(0)
   })

@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client'
 import { env } from './env.js'
+import { AppError } from '../utils/response.js'
 
 const hasValidDatabaseUrl = Boolean(
   env.databaseUrl &&
@@ -59,7 +60,10 @@ export async function disconnectPrisma(): Promise<void> {
 }
 
 export function runTransaction<T>(fn: (tx: any) => Promise<T>, client: PrismaClient | null = prisma): Promise<T> {
-  return client!.$transaction(fn as any, {
+  if (!client) {
+    throw new AppError('Database tidak tersedia.', 503, 'DB_UNAVAILABLE')
+  }
+  return client.$transaction(fn as any, {
     maxWait: 15000,
     timeout: 25000
   }) as Promise<T>
