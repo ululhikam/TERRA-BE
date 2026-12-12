@@ -3822,6 +3822,35 @@ export async function getEventReports(eventId) {
 // =============================================================================
 // MARKETPLACE & ADMIN
 // =============================================================================
+function getEventTimestampMs(raw: any): number | null {
+  if (!raw) return null
+  const ms = new Date(raw).getTime()
+  return Number.isNaN(ms) ? null : ms
+}
+
+function isEventPast(evt: any, nowMs = Date.now()): boolean {
+  const endMs = getEventTimestampMs(evt?.end_at || evt?.end_date) ?? getEventTimestampMs(evt?.start_at || evt?.start_date)
+  return endMs !== null && endMs < nowMs
+}
+
+function getEventSoldCount(evt: any): number {
+  const types = evt?.ticket_types || evt?.ticketTypes || []
+  return types.reduce((s: number, t: any) => s + Number(t?.sold_quantity || 0), 0)
+}
+
+function sortUpcomingPopularFirst(list: any[], nowMs = Date.now()) {
+  return [...list].sort((a, b) => {
+    const pastA = isEventPast(a, nowMs)
+    const pastB = isEventPast(b, nowMs)
+    if (pastA !== pastB) return pastA ? 1 : -1
+    const soldDiff = getEventSoldCount(b) - getEventSoldCount(a)
+    if (soldDiff !== 0) return soldDiff
+    const startA = getEventTimestampMs(a?.start_at || a?.start_date) ?? Number.MAX_SAFE_INTEGER
+    const startB = getEventTimestampMs(b?.start_at || b?.start_date) ?? Number.MAX_SAFE_INTEGER
+    return pastA ? startB - startA : startA - startB
+  })
+}
+
 function filterAndSortMarketplaceItems(list, { price_type, sort }) {
   let out = list
   if (price_type === 'free') {
@@ -3830,14 +3859,16 @@ function filterAndSortMarketplaceItems(list, { price_type, sort }) {
     out = out.filter((evt) => (evt.ticket_types || []).some((t) => Number(t.price) > 0))
   }
 
-  if (sort === 'popular' || sort === 'most_registered') {
-    const soldOf = (e: any) => (e.ticket_types || []).reduce((s: number, t: any) => s + Number(t.sold_quantity || 0), 0)
-    return [...out].sort((a, b) => soldOf(b) - soldOf(a) || new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
-  }
   if (sort === 'newest') {
-    return [...out].sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+    const nowMs = Date.now()
+    return [...out].sort((a, b) => {
+      const pastA = isEventPast(a, nowMs)
+      const pastB = isEventPast(b, nowMs)
+      if (pastA !== pastB) return pastA ? 1 : -1
+      return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+    })
   }
-  return [...out].sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
+  return sortUpcomingPopularFirst(out)
 }
 
 export async function listMarketplaceEvents({
@@ -3918,7 +3949,7 @@ export async function listMarketplaceEvents({
       : {})
   }
 
-  if (q || location || price_type || sort === 'popular' || sort === 'most_registered') {
+  if (q || location || price_type || sort !== 'newest') {
     const rows = await prisma.event.findMany({
       where,
       take: 200,
@@ -3996,7 +4027,9 @@ export async function listFeaturedMarketplaceEvents() {
     },
     include: { organization: true, ticketTypes: true }
   })
-  return rows.map((evt) => ({ ...formatPrismaEvent(evt), ticket_types: evt.ticketTypes }))
+  return sortUpcomingPopularFirst(
+    rows.map((evt) => ({ ...formatPrismaEvent(evt), ticket_types: evt.ticketTypes }))
+  )
 }
 
 export async function searchMarketplaceEvents(q) {
