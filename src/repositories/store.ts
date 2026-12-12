@@ -341,7 +341,7 @@ class BackendStore {
         quantity: 300,
         sold_quantity: 214,
         sale_start_at: '2026-10-01T00:00:00+07:00',
-        sale_end_at: '2026-12-11T23:59:00+07:00',
+        sale_end_at: '2027-12-31T23:59:00+07:00',
         min_per_order: 1,
         max_per_order: 3,
         status: 'On Sale'
@@ -356,7 +356,7 @@ class BackendStore {
         quantity: 100,
         sold_quantity: 48,
         sale_start_at: '2026-10-01T00:00:00+07:00',
-        sale_end_at: '2026-12-11T23:59:00+07:00',
+        sale_end_at: '2027-12-31T23:59:00+07:00',
         min_per_order: 1,
         max_per_order: 4,
         status: 'On Sale'
@@ -371,7 +371,7 @@ class BackendStore {
         quantity: 200,
         sold_quantity: 89,
         sale_start_at: '2026-10-01T00:00:00+07:00',
-        sale_end_at: '2026-12-12T09:00:00+07:00',
+        sale_end_at: '2027-12-31T23:59:00+07:00',
         min_per_order: 1,
         max_per_order: 2,
         status: 'On Sale'

@@ -418,7 +418,7 @@ export const reportCreateSchema = z.object({
 export const acceptInviteSchema = z.object({
   token: z.string().min(8),
   full_name: z.string().min(2).optional(),
-  password: passwordFieldSchema(6)
+  password: passwordFieldSchema(6).optional()
 })
 
 export const oauthSessionSchema = z.object({

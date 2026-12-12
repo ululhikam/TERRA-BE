@@ -379,6 +379,7 @@ describe('TERRA Backend API v1 Integration Tests', () => {
       }
     })
     assert.equal(acceptRes.status, 200)
+    assert.equal(acceptRes.data.data.user.subscription.has_invited_event_access, true)
     const invitedToken = acceptRes.data.data.access_token
     assert.ok(invitedToken)
 

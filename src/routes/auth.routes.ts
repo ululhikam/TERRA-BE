@@ -7,7 +7,7 @@ import passport, {
   signOAuthToken
 } from '../config/passport.js'
 import { env } from '../config/env.js'
-import { requireAuth } from '../middleware/auth.middleware.js'
+import { requireAuth, optionalAuth } from '../middleware/auth.middleware.js'
 import { validateBody } from '../middleware/validate.middleware.js'
 import {
   acceptInviteSchema,
@@ -87,6 +87,14 @@ function sanitizeUser(user) {
   } = user
   if (safe.role === 'organizer') {
     safe.subscription = db.evaluateOrganizerSubscription(safe)
+  }
+  return safe
+}
+
+async function sanitizeUserWithAccess(user: any) {
+  const safe = sanitizeUser(user)
+  if (safe && safe.role === 'organizer' && safe.subscription) {
+    safe.subscription.has_invited_event_access = await db.hasActiveOrganizerOrTeamAccess(user)
   }
   return safe
 }
@@ -226,7 +234,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
         return sendSuccess(
           res,
           {
-            user: sanitizeUser(existingLocal),
+            user: await sanitizeUserWithAccess(existingLocal),
             access_token: token,
             refresh_token: null,
             mode: 'prisma-jwt'
@@ -284,7 +292,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
     return sendSuccess(
       res,
       {
-        user: sanitizeUser(syncedUser),
+        user: await sanitizeUserWithAccess(syncedUser),
         access_token: token,
         refresh_token: null,
         mode: 'supabase'
@@ -341,7 +349,7 @@ router.post('/auth/login', validateBody(loginSchema), asyncHandler(async (req, r
   return sendSuccess(
     res,
     {
-      user: sanitizeUser(existing),
+      user: await sanitizeUserWithAccess(existing),
       access_token: accessToken,
       refresh_token: null,
       mode: existing.password_hash ? 'prisma-jwt' : 'test-mode'
@@ -704,10 +712,7 @@ router.post('/auth/reset-password', validateBody(resetPasswordSchema), asyncHand
 router.get('/auth/me', requireAuth, asyncHandler(async (req, res) => {
   const user = (await db.findUserByIdOrEmail(req.user.id, req.user.email, req.user.role)) || req.user
   const orgs = await db.listOrganizationsForUser(user)
-  const safe = sanitizeUser(user)
-  if (safe?.role === 'organizer') {
-    safe.subscription.has_invited_event_access = await db.hasActiveOrganizerOrTeamAccess(user)
-  }
+  const safe = await sanitizeUserWithAccess(user)
   return sendSuccess(res, { user: safe, organizations: orgs }, 'Profil pengguna diambil.')
 }))
 
@@ -823,106 +828,129 @@ router.get('/auth/invite/:token', asyncHandler(async (req, res) => {
   return sendSuccess(res, await db.findInviteByToken(req.params.token))
 }))
 
-router.post('/auth/accept-invite', validateBody(acceptInviteSchema), asyncHandler(async (req, res) => {
+router.post('/auth/accept-invite', optionalAuth, validateBody(acceptInviteSchema), asyncHandler(async (req, res) => {
   const { token, full_name, password } = req.validatedBody
   const invite = await db.findInviteByToken(token)
   if (String(invite.status || '').toLowerCase() === 'accepted') {
     throw new AppError('Undangan kepanitiaan ini sudah pernah diterima.', 409, 'INVITE_ALREADY_ACCEPTED')
   }
   const displayName = full_name?.trim() || invite.name || invite.email.split('@')[0]
-
-  const existing = await db.findUserByEmail(invite.email, 'organizer')
-  if (existing) {
-    if (!existing.password_hash) {
-      throw new AppError(
-        'Akun dengan email ini terdaftar via Google OAuth. Silakan login melalui Google terlebih dahulu.',
-        409,
-        'OAUTH_ACCOUNT_USE_GOOGLE'
-      )
-    }
-    if (!verifyPassword(password, existing.password_hash)) {
-      throw new AppError(
-        'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
-        401,
-        'INVALID_CREDENTIALS'
-      )
-    }
-  }
+  const authedMatchingUser =
+    req.user && String(req.user.email || '').trim().toLowerCase() === String(invite.email || '').trim().toLowerCase()
+      ? (await db.findUserByIdOrEmail(req.user.id, req.user.email, 'organizer')) || req.user
+      : null
 
   let userPayload = null
   let accessToken = null
   let authMode = 'oauth-jwt'
 
-  if (isSupabaseEnabled && supabaseAdmin && supabasePublic) {
-    const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
+  if (authedMatchingUser) {
+    userPayload = await db.upsertUser({
+      id: authedMatchingUser.id,
+      full_name: full_name?.trim() || authedMatchingUser.full_name || displayName,
       email: invite.email,
-      password,
-      email_confirm: true,
-      user_metadata: { full_name: displayName, role: 'organizer' }
+      password_hash: authedMatchingUser.password_hash || undefined,
+      role: 'organizer',
+      provider: authedMatchingUser.provider || 'google',
+      email_verified: true
     })
+    accessToken = signOAuthToken({ ...userPayload, provider: userPayload.provider || 'invite' })
+    authMode = 'authenticated'
+  } else {
+    if (!password) {
+      throw new AppError('Kata sandi wajib diisi (minimal 6 karakter).', 422, 'PASSWORD_REQUIRED')
+    }
 
-    if (!createErr && created?.user) {
-      const { data: signInData } = await supabasePublic.auth.signInWithPassword({
-        email: invite.email,
-        password
-      })
-      userPayload = {
-        id: created.user.id,
-        email: invite.email,
-        full_name: displayName,
-        role: 'organizer',
-        provider: 'invite',
-        email_verified: true
+    const existing = await db.findUserByEmail(invite.email, 'organizer')
+    if (existing) {
+      if (!existing.password_hash) {
+        throw new AppError(
+          'Akun dengan email ini terdaftar via Google OAuth. Silakan masuk dengan Google terlebih dahulu pada halaman ini.',
+          409,
+          'OAUTH_ACCOUNT_USE_GOOGLE'
+        )
       }
-      if (signInData?.session?.access_token) {
-        accessToken = signInData.session.access_token
-        authMode = 'supabase'
-      }
-    } else {
-      const { data: signInData } = await supabasePublic.auth.signInWithPassword({
-        email: invite.email,
-        password
-      })
-      if (!signInData?.user || !signInData?.session) {
+      if (!verifyPassword(password, existing.password_hash)) {
         throw new AppError(
           'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
           401,
           'INVALID_CREDENTIALS'
         )
       }
-      userPayload = {
-        id: signInData.user.id,
-        email: signInData.user.email,
-        full_name: signInData.user.user_metadata?.full_name || displayName,
-        role: 'organizer',
-        provider: 'invite',
-        email_verified: true
+    }
+
+    if (isSupabaseEnabled && supabaseAdmin && supabasePublic) {
+      const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
+        email: invite.email,
+        password,
+        email_confirm: true,
+        user_metadata: { full_name: displayName, role: 'organizer' }
+      })
+
+      if (!createErr && created?.user) {
+        const { data: signInData } = await supabasePublic.auth.signInWithPassword({
+          email: invite.email,
+          password
+        })
+        userPayload = {
+          id: created.user.id,
+          email: invite.email,
+          full_name: displayName,
+          role: 'organizer',
+          provider: 'invite',
+          email_verified: true
+        }
+        if (signInData?.session?.access_token) {
+          accessToken = signInData.session.access_token
+          authMode = 'supabase'
+        }
+      } else {
+        const { data: signInData } = await supabasePublic.auth.signInWithPassword({
+          email: invite.email,
+          password
+        })
+        if (!signInData?.user || !signInData?.session) {
+          throw new AppError(
+            'Email ini sudah terdaftar. Masukkan kata sandi akun Anda yang benar untuk menerima undangan.',
+            401,
+            'INVALID_CREDENTIALS'
+          )
+        }
+        userPayload = {
+          id: signInData.user.id,
+          email: signInData.user.email,
+          full_name: signInData.user.user_metadata?.full_name || displayName,
+          role: 'organizer',
+          provider: 'invite',
+          email_verified: true
+        }
+        accessToken = signInData.session.access_token
+        authMode = 'supabase'
       }
-      accessToken = signInData.session.access_token
-      authMode = 'supabase'
+    }
+
+    userPayload = await db.upsertUser({
+      id: userPayload?.id || existing?.id || `usr-team-${crypto.randomUUID()}`,
+      full_name: displayName,
+      email: invite.email,
+      password_hash: existing?.password_hash || hashPassword(password),
+      role: 'organizer',
+      provider: 'invite',
+      email_verified: true
+    })
+
+    if (!accessToken) {
+      accessToken = signOAuthToken({ ...userPayload, provider: 'invite' })
     }
   }
 
-  userPayload = await db.upsertUser({
-    id: userPayload?.id || existing?.id || `usr-team-${crypto.randomUUID()}`,
-    full_name: displayName,
-    email: invite.email,
-    password_hash: existing?.password_hash || hashPassword(password),
-    role: 'organizer',
-    provider: 'invite',
-    email_verified: true
-  })
-
-  if (!accessToken) {
-    accessToken = signOAuthToken({ ...userPayload, provider: 'invite' })
-  }
-
   const accepted = await db.acceptTeamInvite(token, userPayload)
+  const safeUser = await sanitizeUserWithAccess(userPayload)
 
   return sendSuccess(
     res,
     {
-      user: sanitizeUser(userPayload),
+      user: safeUser,
       access_token: accessToken,
       event_id: accepted.event_id,
       permissions: accepted.permissions,
