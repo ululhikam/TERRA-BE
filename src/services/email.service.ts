@@ -4,6 +4,7 @@ import nodemailer, { type Transporter } from 'nodemailer'
 import { env } from '../config/env.js'
 import { store } from '../repositories/store.js'
 import { logger } from '../utils/logger.js'
+import { parseEventDateAssumingWib } from '../utils/date.js'
 import { AppError } from '../utils/response.js'
 import {
   buildTicketQrPayload,
@@ -75,8 +76,8 @@ export function mapResendAttachments(attachments = []) {
 
 function formatEmailEventDate(value) {
   if (!value || value === '-') return 'Akan Diumumkan'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return String(value)
+  const d = parseEventDateAssumingWib(value)
+  if (!d) return String(value)
   try {
     return (
       new Intl.DateTimeFormat('id-ID', {

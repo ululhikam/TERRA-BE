@@ -11,6 +11,7 @@ import {
 import { parseTicketQrPayload } from '../utils/qrcode.js'
 import { filterEventsByDeepSearch } from '../utils/deepSearch.js'
 import { normalizeCheckoutFormConfig, validateOrderAttendees } from '../utils/checkoutForm.js'
+import { parseEventDateAssumingWib } from '../utils/date.js'
 import { AppError } from '../utils/response.js'
 
 export const ALL_EVENT_PERMISSIONS = [
@@ -3823,9 +3824,8 @@ export async function getEventReports(eventId) {
 // MARKETPLACE & ADMIN
 // =============================================================================
 function getEventTimestampMs(raw: any): number | null {
-  if (!raw) return null
-  const ms = new Date(raw).getTime()
-  return Number.isNaN(ms) ? null : ms
+  const d = parseEventDateAssumingWib(raw)
+  return d ? d.getTime() : null
 }
 
 function isEventPast(evt: any, nowMs = Date.now()): boolean {

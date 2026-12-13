@@ -3,6 +3,7 @@ import sharp from 'sharp'
 import { CANONICAL_SITE_URL } from '../config/env.js'
 import * as db from '../repositories/db.js'
 import { isSafePublicImageUrl, assertResolvedPublicHost } from '../utils/qrcode.js'
+import { parseEventDateAssumingWib } from '../utils/date.js'
 import { asyncHandler } from '../utils/response.js'
 
 const router = Router()
@@ -64,8 +65,8 @@ function resolvePublicImageUrl(candidate: unknown): string {
 
 function formatReadableDateId(value: unknown): string {
   if (!value) return ''
-  const parsed = new Date(String(value))
-  if (Number.isNaN(parsed.getTime())) return String(value)
+  const parsed = parseEventDateAssumingWib(value)
+  if (!parsed) return String(value)
   try {
     return new Intl.DateTimeFormat('id-ID', {
       day: 'numeric',

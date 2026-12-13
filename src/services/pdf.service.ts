@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit'
+import { parseEventDateAssumingWib } from '../utils/date.js'
 import {
   buildTicketQrPayload,
   fetchEventLogoBadgeBuffer,
@@ -8,8 +9,8 @@ import {
 
 function formatTicketDateTime(value) {
   if (!value || value === '-') return 'Akan Diumumkan'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return String(value)
+  const date = parseEventDateAssumingWib(value)
+  if (!date) return String(value)
   try {
     return (
       new Intl.DateTimeFormat('id-ID', {
